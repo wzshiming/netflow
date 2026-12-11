@@ -36,11 +36,11 @@ func testNamed(name string, served *[]string) Handler {
 	return HandlerFunc(func(context.Context, Flow) { *served = append(*served, name) })
 }
 
-func TestMuxRoutesExactPortBeforeFallback(t *testing.T) {
+func TestServeMuxRoutesExactPortBeforeAnyPort(t *testing.T) {
 	for _, network := range []string{"tcp", "udp"} {
 		t.Run(network, func(t *testing.T) {
 			var served []string
-			m := NewMux()
+			m := NewServeMux()
 			m.Handle(network, "", testNamed("fallback", &served))
 			m.Handle(network, ":443", testNamed("443", &served))
 			f := testFlowTo(network, "10.0.0.9:443")
@@ -52,11 +52,11 @@ func TestMuxRoutesExactPortBeforeFallback(t *testing.T) {
 	}
 }
 
-func TestMuxRoutesOtherPortsToNetworkFallback(t *testing.T) {
+func TestServeMuxRoutesOtherPortsToAnyPattern(t *testing.T) {
 	for _, network := range []string{"tcp", "udp"} {
 		t.Run(network, func(t *testing.T) {
 			var served []string
-			m := NewMux()
+			m := NewServeMux()
 			m.Handle(network, "", testNamed("fallback", &served))
 			m.Handle(network, ":443", testNamed("443", &served))
 			f := testFlowTo(network, "10.0.0.9:80")
@@ -68,11 +68,11 @@ func TestMuxRoutesOtherPortsToNetworkFallback(t *testing.T) {
 	}
 }
 
-func TestMuxRejectsFlowWithoutHandler(t *testing.T) {
+func TestServeMuxRejectsFlowWithoutHandler(t *testing.T) {
 	for _, tc := range []struct{ network, other string }{{"tcp", "udp"}, {"udp", "tcp"}} {
 		t.Run(tc.network, func(t *testing.T) {
 			var served []string
-			m := NewMux()
+			m := NewServeMux()
 			m.Handle(tc.network, ":53", testNamed("53", &served))
 			m.Handle(tc.other, "", testNamed(tc.other+" fallback", &served))
 			m.Handle(tc.other, ":1234", testNamed(tc.other+" 1234", &served))
@@ -85,22 +85,22 @@ func TestMuxRejectsFlowWithoutHandler(t *testing.T) {
 	}
 }
 
-func TestMuxHandlePanics(t *testing.T) {
+func TestServeMuxHandlePanics(t *testing.T) {
 	noop := HandlerFunc(func(context.Context, Flow) {})
 	for _, tc := range []struct {
 		name string
-		do   func(m *Mux)
+		do   func(m *ServeMux)
 	}{
-		{"unknown network", func(m *Mux) { m.Handle("ip", "", noop) }},
-		{"nil handler", func(m *Mux) { m.Handle("tcp", ":80", nil) }},
-		{"icmp port", func(m *Mux) { m.Handle("icmp", ":7", noop) }},
-		{"icmp host and port", func(m *Mux) { m.Handle("icmp", "10.0.0.9:7", noop) }},
-		{"duplicate icmp any as :0", func(m *Mux) { m.Handle("icmp", "", noop); m.Handle("icmp", ":0", noop) }},
-		{"duplicate", func(m *Mux) { m.Handle("udp", ":53", noop); m.Handle("udp", ":53", noop) }},
-		{"duplicate any", func(m *Mux) { m.Handle("tcp", "", noop); m.Handle("tcp", "", noop) }},
-		{"duplicate any as :0", func(m *Mux) { m.Handle("tcp", "", noop); m.Handle("tcp", ":0", noop) }},
-		{"duplicate masked prefix", func(m *Mux) { m.Handle("udp", "10.0.0.1/8", noop); m.Handle("udp", "10.0.0.0/8", noop) }},
-		{"duplicate prefix and port", func(m *Mux) { m.Handle("udp", "[fd00::/8]:53", noop); m.Handle("udp", "[fd00::/8]:53", noop) }},
+		{"unknown network", func(m *ServeMux) { m.Handle("ip", "", noop) }},
+		{"nil handler", func(m *ServeMux) { m.Handle("tcp", ":80", nil) }},
+		{"icmp port", func(m *ServeMux) { m.Handle("icmp", ":7", noop) }},
+		{"icmp host and port", func(m *ServeMux) { m.Handle("icmp", "10.0.0.9:7", noop) }},
+		{"duplicate icmp any as :0", func(m *ServeMux) { m.Handle("icmp", "", noop); m.Handle("icmp", ":0", noop) }},
+		{"duplicate", func(m *ServeMux) { m.Handle("udp", ":53", noop); m.Handle("udp", ":53", noop) }},
+		{"duplicate any", func(m *ServeMux) { m.Handle("tcp", "", noop); m.Handle("tcp", "", noop) }},
+		{"duplicate any as :0", func(m *ServeMux) { m.Handle("tcp", "", noop); m.Handle("tcp", ":0", noop) }},
+		{"duplicate masked prefix", func(m *ServeMux) { m.Handle("udp", "10.0.0.1/8", noop); m.Handle("udp", "10.0.0.0/8", noop) }},
+		{"duplicate prefix and port", func(m *ServeMux) { m.Handle("udp", "[fd00::/8]:53", noop); m.Handle("udp", "[fd00::/8]:53", noop) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer func() {
@@ -108,12 +108,12 @@ func TestMuxHandlePanics(t *testing.T) {
 					t.Fatalf("Handle did not panic on a registration with %s", tc.name)
 				}
 			}()
-			tc.do(NewMux())
+			tc.do(NewServeMux())
 		})
 	}
 }
 
-func TestMuxHandlePanicsOnInvalidPattern(t *testing.T) {
+func TestServeMuxHandlePanicsOnInvalidPattern(t *testing.T) {
 	noop := HandlerFunc(func(context.Context, Flow) {})
 	for _, pattern := range []string{"example.com:53", "example.com", "10.0.0.0/8:", ":", ":65536", ":abc", ":-1", "fd00::/8:53", "10.0.0.0/33", "1.2.3", "[10.0.0.0/8"} {
 		t.Run(pattern, func(t *testing.T) {
@@ -122,12 +122,12 @@ func TestMuxHandlePanicsOnInvalidPattern(t *testing.T) {
 					t.Fatalf("Handle(%q) did not panic on an unparsable pattern", pattern)
 				}
 			}()
-			NewMux().Handle("tcp", pattern, noop)
+			NewServeMux().Handle("tcp", pattern, noop)
 		})
 	}
 }
 
-func TestMuxHandleParsesPattern(t *testing.T) {
+func TestServeMuxHandleParsesPattern(t *testing.T) {
 	for _, tc := range []struct {
 		pattern string
 		prefix  string // "" for any address
@@ -150,7 +150,7 @@ func TestMuxHandleParsesPattern(t *testing.T) {
 		{":65535", "", 65535},
 	} {
 		t.Run(tc.pattern, func(t *testing.T) {
-			m := NewMux()
+			m := NewServeMux()
 			h := HandlerFunc(func(context.Context, Flow) {})
 			m.Handle("udp", tc.pattern, h)
 			want := muxRoute{network: "udp", port: tc.port}
@@ -164,7 +164,7 @@ func TestMuxHandleParsesPattern(t *testing.T) {
 	}
 }
 
-func TestMuxHandleStoresIPv4MappedPrefixAsIPv4(t *testing.T) {
+func TestServeMuxHandleStoresIPv4MappedPrefixAsIPv4(t *testing.T) {
 	for _, tc := range []struct {
 		pattern string
 		prefix  string
@@ -175,7 +175,7 @@ func TestMuxHandleStoresIPv4MappedPrefixAsIPv4(t *testing.T) {
 		{"[::ffff:10.0.0.0/104]:53", "10.0.0.0/8", 53},
 	} {
 		t.Run(tc.pattern, func(t *testing.T) {
-			m := NewMux()
+			m := NewServeMux()
 			m.Handle("udp", tc.pattern, HandlerFunc(func(context.Context, Flow) {}))
 			want := muxRoute{network: "udp", prefix: netip.MustParsePrefix(tc.prefix), port: tc.port}
 			if _, ok := m.handlers[want]; !ok || len(m.handlers) != 1 {
@@ -185,9 +185,9 @@ func TestMuxHandleStoresIPv4MappedPrefixAsIPv4(t *testing.T) {
 	}
 }
 
-func TestMuxRoutesIPv4TargetToIPv4MappedPrefix(t *testing.T) {
+func TestServeMuxRoutesIPv4TargetToIPv4MappedPrefix(t *testing.T) {
 	var served []string
-	m := NewMux()
+	m := NewServeMux()
 	m.Handle("tcp", "::ffff:10.0.0.0/104", testNamed("mapped", &served))
 	f := testFlowTo("tcp", "10.1.2.3:80")
 	m.ServeFlow(t.Context(), f)
@@ -196,9 +196,9 @@ func TestMuxRoutesIPv4TargetToIPv4MappedPrefix(t *testing.T) {
 	}
 }
 
-func TestMuxHandlePanicsOnIPv4MappedTwinOfIPv4Prefix(t *testing.T) {
+func TestServeMuxHandlePanicsOnIPv4MappedTwinOfIPv4Prefix(t *testing.T) {
 	noop := HandlerFunc(func(context.Context, Flow) {})
-	m := NewMux()
+	m := NewServeMux()
 	m.Handle("udp", "10.0.0.0/8", noop)
 	defer func() {
 		if recover() == nil {
@@ -218,17 +218,17 @@ func testHandlePanic(t *testing.T, pattern string) (msg string) {
 		}
 		msg = fmt.Sprint(r)
 	}()
-	NewMux().Handle("tcp", pattern, HandlerFunc(func(context.Context, Flow) {}))
+	NewServeMux().Handle("tcp", pattern, HandlerFunc(func(context.Context, Flow) {}))
 	return ""
 }
 
-func TestMuxHandlePanicsOnIPv4MappedPrefixShorterThan96(t *testing.T) {
+func TestServeMuxHandlePanicsOnIPv4MappedPrefixShorterThan96(t *testing.T) {
 	if msg := testHandlePanic(t, "::ffff:0.0.0.0/90"); !strings.Contains(msg, "IPv4-mapped") {
 		t.Fatalf("Handle(\"::ffff:0.0.0.0/90\") panicked with %q, want it to name the IPv4-mapped prefix", msg)
 	}
 }
 
-func TestMuxHandleInvalidHostPanicReportsHostError(t *testing.T) {
+func TestServeMuxHandleInvalidHostPanicReportsHostError(t *testing.T) {
 	for _, tc := range []struct{ pattern, want string }{
 		{"10.0.0.0/33", "prefix length out of range"},
 		{"1.2.3", "IPv4 address too short"},
@@ -243,7 +243,7 @@ func TestMuxHandleInvalidHostPanicReportsHostError(t *testing.T) {
 	}
 }
 
-func TestMuxHandlePanicsOnZonedAddress(t *testing.T) {
+func TestServeMuxHandlePanicsOnZonedAddress(t *testing.T) {
 	for _, pattern := range []string{"fe80::1%eth0", "[fe80::1%eth0]:53"} {
 		t.Run(pattern, func(t *testing.T) {
 			if msg := testHandlePanic(t, pattern); !strings.Contains(msg, "zone") {
@@ -253,7 +253,7 @@ func TestMuxHandlePanicsOnZonedAddress(t *testing.T) {
 	}
 }
 
-func TestMuxLayersLongestPrefixFirstWithFallThrough(t *testing.T) {
+func TestServeMuxLayersLongestPrefixFirstWithFallThrough(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		patterns []string
@@ -276,7 +276,7 @@ func TestMuxLayersLongestPrefixFirstWithFallThrough(t *testing.T) {
 		for _, network := range []string{"tcp", "udp"} {
 			t.Run(network+"/"+tc.name, func(t *testing.T) {
 				var served []string
-				m := NewMux()
+				m := NewServeMux()
 				for _, p := range tc.patterns {
 					m.Handle(network, p, testNamed(p, &served))
 				}
@@ -296,36 +296,81 @@ func TestMuxLayersLongestPrefixFirstWithFallThrough(t *testing.T) {
 	}
 }
 
-func TestMuxFallbackServesUnmatchedFlows(t *testing.T) {
+// The pattern "" serves the flows of its network that no other layer does, and those of no other network.
+func TestServeMuxAnyPatternServesUnmatchedFlows(t *testing.T) {
 	for _, network := range []string{"tcp", "udp"} {
 		t.Run(network, func(t *testing.T) {
 			var served []string
 			var got Flow
-			m := NewMux()
+			m := NewServeMux()
 			m.Handle(network, "10.0.0.0/8:53", testNamed("10.0.0.0/8:53", &served))
-			m.Fallback = HandlerFunc(func(_ context.Context, f Flow) { got = f })
+			m.HandleFunc(network, "", func(_ context.Context, f Flow) { got = f })
 			f := testFlowTo(network, "10.1.2.3:80")
 			m.ServeFlow(t.Context(), f)
 			if got != f || f.rejected || len(served) != 0 {
-				t.Fatalf("%s flow matching no layer: Fallback got %v, rejected %v, served by %q; want only Fallback with the flow", network, got, f.rejected, served)
+				t.Fatalf("%s flow matching no layer: the any pattern got %v, rejected %v, served by %q; want only the any pattern with the flow", network, got, f.rejected, served)
+			}
+			other := testFlowTo("icmp", "10.1.2.3:0")
+			m.ServeFlow(t.Context(), other)
+			if !other.rejected || got != f {
+				t.Fatalf("icmp flow on a ServeMux with the any pattern of %s alone: rejected %v, want it rejected and not served", network, other.rejected)
 			}
 		})
 	}
 }
 
-func TestMuxFallbackNotCalledForMatchedFlows(t *testing.T) {
+func TestServeMuxAnyPatternNotCalledForMatchedFlows(t *testing.T) {
 	var served []string
-	m := NewMux()
+	m := NewServeMux()
 	m.Handle("tcp", "10.0.0.0/8:53", testNamed("10.0.0.0/8:53", &served))
-	m.Fallback = testNamed("fallback", &served)
+	m.Handle("tcp", "", testNamed("any", &served))
 	m.ServeFlow(t.Context(), testFlowTo("tcp", "10.1.2.3:53"))
 	if len(served) != 1 || served[0] != "10.0.0.0/8:53" {
 		t.Fatalf("matched flow served by %q, want only 10.0.0.0/8:53", served)
 	}
 }
 
-func TestMuxHandleConcurrentWithServeFlow(t *testing.T) {
-	m := NewMux()
+// The zero ServeMux rejects every flow and takes handlers as one from NewServeMux does.
+func TestServeMuxZeroValue(t *testing.T) {
+	var m ServeMux
+	f := testFlowTo("tcp", "10.0.0.9:80")
+	m.ServeFlow(t.Context(), f)
+	if !f.rejected {
+		t.Fatal("flow on the zero ServeMux not rejected")
+	}
+	var served []string
+	m.Handle("tcp", "10.0.0.0/8", testNamed("10.0.0.0/8", &served))
+	m.Handle("udp", "", testNamed("udp", &served))
+	for _, f := range []*testFlow{testFlowTo("tcp", "10.0.0.9:80"), testFlowTo("udp", "192.0.2.1:53")} {
+		m.ServeFlow(t.Context(), f)
+		if f.rejected {
+			t.Fatalf("%s flow to %v rejected by the zero ServeMux with a handler for it", f.network, f.target)
+		}
+	}
+	if !slices.Equal(served, []string{"10.0.0.0/8", "udp"}) {
+		t.Fatalf("served by %q, want 10.0.0.0/8 then udp", served)
+	}
+}
+
+func TestServeMuxHandleFunc(t *testing.T) {
+	m := NewServeMux()
+	var got Flow
+	m.HandleFunc("icmp", "10.0.0.9", func(_ context.Context, f Flow) { got = f })
+	f := testFlowTo("icmp", "10.0.0.9:0")
+	m.ServeFlow(t.Context(), f)
+	if got != f || f.rejected {
+		t.Fatalf("HandleFunc's function got %v, rejected %v; want it served the flow", got, f.rejected)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("HandleFunc of a nil function did not panic")
+		}
+	}()
+	m.HandleFunc("tcp", "", nil)
+}
+
+func TestServeMuxHandleConcurrentWithServeFlow(t *testing.T) {
+	m := NewServeMux()
 	m.Handle("tcp", "", HandlerFunc(func(context.Context, Flow) {}))
 	var wg sync.WaitGroup
 	for i := range 50 {
@@ -347,13 +392,12 @@ func TestRejectHandlerRejectsEveryFlow(t *testing.T) {
 	}
 }
 
-// A pattern of RejectHandler refuses its flows though a wider pattern or the Fallback would serve them.
-func TestMuxRejectHandlerRefusesItsPatternWithinAWiderOne(t *testing.T) {
+// A pattern of RejectHandler refuses its flows though a wider pattern would serve them.
+func TestServeMuxRejectHandlerRefusesItsPatternWithinAWiderOne(t *testing.T) {
 	var served []string
-	m := NewMux()
+	m := NewServeMux()
 	m.Handle("udp", "", testNamed("udp", &served))
 	m.Handle("udp", ":443", RejectHandler())
-	m.Fallback = testNamed("fallback", &served)
 	refused := testFlowTo("udp", "10.0.0.9:443")
 	m.ServeFlow(t.Context(), refused)
 	if !refused.rejected || len(served) != 0 {
@@ -385,11 +429,11 @@ func benchPrefixes(n int) []netip.Prefix {
 	return prefixes
 }
 
-// BenchmarkMuxServeFlow dispatches flows on a Mux of n prefixes: to targets within them, and to one within none.
-func BenchmarkMuxServeFlow(b *testing.B) {
+// BenchmarkServeMuxServeFlow dispatches flows on a ServeMux of n prefixes: to targets within them, and to one within none.
+func BenchmarkServeMuxServeFlow(b *testing.B) {
 	for _, n := range []int{10, 1000, 10000} {
 		prefixes := benchPrefixes(n)
-		m := NewMux()
+		m := NewServeMux()
 		for _, p := range prefixes {
 			m.Handle("tcp", p.String(), HandlerFunc(func(context.Context, Flow) {}))
 		}
@@ -411,8 +455,8 @@ func BenchmarkMuxServeFlow(b *testing.B) {
 	}
 }
 
-// BenchmarkMuxHandle registers n prefixes on a new Mux.
-func BenchmarkMuxHandle(b *testing.B) {
+// BenchmarkServeMuxHandle registers n prefixes on a new ServeMux.
+func BenchmarkServeMuxHandle(b *testing.B) {
 	for _, n := range []int{10, 1000, 10000} {
 		patterns := make([]string, n)
 		for i, p := range benchPrefixes(n) {
@@ -421,7 +465,7 @@ func BenchmarkMuxHandle(b *testing.B) {
 		h := HandlerFunc(func(context.Context, Flow) {})
 		b.Run(fmt.Sprintf("prefixes=%d", n), func(b *testing.B) {
 			for range b.N {
-				m := NewMux()
+				m := NewServeMux()
 				for _, p := range patterns {
 					m.Handle("tcp", p, h)
 				}
@@ -430,7 +474,7 @@ func BenchmarkMuxHandle(b *testing.B) {
 	}
 }
 
-// muxOracle tells the handler of a flow as the doc of Mux does, from every route registered: the first, of the prefixes that hold the target's address, longest first, and the any-address layer after them, with a handler for the target's port or for any port.
+// muxOracle tells the handler of a flow as the doc of ServeMux does, from every route registered: the first, of the prefixes that hold the target's address, longest first, and the any-address layer after them, with a handler for the target's port or for any port.
 func muxOracle(routes map[muxRoute]int, network string, target netip.AddrPort) (handler int, ok bool) {
 	addr := target.Addr().Unmap()
 	var layers []netip.Prefix
@@ -450,7 +494,7 @@ func muxOracle(routes map[muxRoute]int, network string, target netip.AddrPort) (
 	return 0, false
 }
 
-func TestMuxDispatchesAsItsLayersTell(t *testing.T) {
+func TestServeMuxDispatchesAsItsLayersTell(t *testing.T) {
 	rng := rand.New(rand.NewPCG(3, 4))
 	// The addresses differ in a few bits only, so that the prefixes drawn hold one another and the targets.
 	addr := func() netip.Addr {
@@ -461,7 +505,7 @@ func TestMuxDispatchesAsItsLayersTell(t *testing.T) {
 	}
 	ports := []uint16{0, 53, 80}
 	for range 200 {
-		m := NewMux()
+		m := NewServeMux()
 		routes := make(map[muxRoute]int)
 		var served int
 		for i := range 1 + rng.IntN(40) {
@@ -509,7 +553,7 @@ func TestMuxDispatchesAsItsLayersTell(t *testing.T) {
 				want = -1
 			}
 			if served != want || f.rejected != !ok {
-				t.Fatalf("%s flow to %v on a Mux of %v: served by handler %d, rejected %v; want handler %d, rejected %v", network, f.target, routes, served, f.rejected, want, !ok)
+				t.Fatalf("%s flow to %v on a ServeMux of %v: served by handler %d, rejected %v; want handler %d, rejected %v", network, f.target, routes, served, f.rejected, want, !ok)
 			}
 		}
 	}

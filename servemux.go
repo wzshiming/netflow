@@ -11,21 +11,41 @@ import (
 	"sync"
 )
 
-// Mux dispatches each flow by its network and destination to the handler whose pattern matches it, else to Fallback, else rejects it.
-// A UDP session goes by its first datagram's destination, its handler then serving its datagrams to every target.
+// ServeMux is a flow multiplexer. It dispatches each flow by its network and
+// destination to the handler whose pattern matches it, and rejects a flow that
+// no pattern matches. A UDP session goes by its first datagram's destination,
+// its handler then serving its datagrams to every target.
 //
-// A pattern is "" for any address and port, host for that host and any port, host:port, or :port for any address and that port.
-// host is an IP address or a CIDR prefix, its host bits masked off, IPv6 in brackets when a port follows; an IPv4-mapped IPv6 address, or prefix of /96 or longer, is taken as IPv4; a zone is rejected.
-// Port 0 means any port; an "icmp" flow has no port, so its pattern names none.
+// # Patterns
 //
-// The registered hosts form layers, longest prefix first, an address being a full-length prefix, and the any-address layer last.
-// A flow goes to the first layer containing its destination address, of its family, with a handler for its port or for any port; one with neither passes the flow on to the next layer.
+// A pattern is one of
 //
-// A Mux is a Handler, so one can serve a layer of another; it then dispatches with its own patterns and Fallback, never handing a flow back to the outer Mux.
-type Mux struct {
-	// Fallback serves the flows no pattern matches; nil rejects them. Set it before the Mux serves flows.
-	Fallback Handler
-
+//	""           any address and port
+//	host         that host and any port
+//	host:port    that host and port
+//	:port        any address and that port
+//
+// where host is an IP address or a CIDR prefix, its host bits masked off, IPv6
+// in brackets when a port follows. An IPv4-mapped IPv6 address, or prefix of
+// /96 or longer, is taken as IPv4; a zone is rejected. Port 0 means any port;
+// an "icmp" flow has no port, so its pattern names none.
+//
+// # Precedence
+//
+// The registered hosts form layers, longest prefix first, an address being a
+// full-length prefix, and the any-address layer last. A flow goes to the first
+// layer containing its destination address, of its family, with a handler for
+// its port or for any port; one with neither passes the flow on to the next
+// layer. The pattern "" so serves the flows of its network that no other
+// pattern does.
+//
+// A ServeMux is a [Handler], so one can serve a layer of another; it then
+// dispatches with its own patterns, never handing a flow back to the outer
+// ServeMux.
+//
+// The zero value is a ServeMux with no patterns, ready to use. A ServeMux must
+// not be copied after first use.
+type ServeMux struct {
 	mu       sync.RWMutex
 	handlers map[muxRoute]Handler
 	// layers holds the registered prefixes of each network and family; the any-address layer, the zero Prefix, is not in it.
@@ -51,32 +71,48 @@ type muxRoute struct {
 	port    uint16
 }
 
-// NewMux returns an empty Mux, which rejects every flow.
-func NewMux() *Mux {
-	return &Mux{handlers: make(map[muxRoute]Handler), layers: make(map[muxFamily]*muxLayers)}
+// NewServeMux allocates and returns a new [ServeMux], which rejects every flow
+// until a handler is registered.
+func NewServeMux() *ServeMux {
+	return &ServeMux{}
 }
 
-// Handle registers h for the flows of network, "tcp", "udp" or "icmp", whose destination matches pattern.
-// It panics on another network, a nil handler, an invalid pattern, an "icmp" one with a port, or one already registered for network.
-func (m *Mux) Handle(network, pattern string, h Handler) {
+// HandleFunc registers the handler function for the flows of network whose
+// destination matches pattern, as [ServeMux.Handle] does.
+func (m *ServeMux) HandleFunc(network, pattern string, handler func(context.Context, Flow)) {
+	if handler == nil {
+		panic(fmt.Sprintf("netflow: ServeMux.HandleFunc of a nil handler for %s %q", network, pattern))
+	}
+	m.Handle(network, pattern, HandlerFunc(handler))
+}
+
+// Handle registers the handler for the flows of network, which is "tcp", "udp"
+// or "icmp", whose destination matches pattern. It panics on another network,
+// a nil handler, an invalid pattern, an "icmp" pattern with a port, or a
+// pattern already registered for network.
+func (m *ServeMux) Handle(network, pattern string, h Handler) {
 	if network != "tcp" && network != "udp" && network != "icmp" {
-		panic(fmt.Sprintf("netflow: Mux.Handle of network %q, want tcp, udp or icmp", network))
+		panic(fmt.Sprintf("netflow: ServeMux.Handle of network %q, want tcp, udp or icmp", network))
 	}
 	if h == nil {
-		panic(fmt.Sprintf("netflow: Mux.Handle of a nil handler for %s %q", network, pattern))
+		panic(fmt.Sprintf("netflow: ServeMux.Handle of a nil handler for %s %q", network, pattern))
 	}
 	prefix, port, err := parseMuxPattern(pattern)
 	if err != nil {
-		panic(fmt.Sprintf("netflow: Mux.Handle of %s pattern %q: %v", network, pattern, err))
+		panic(fmt.Sprintf("netflow: ServeMux.Handle of %s pattern %q: %v", network, pattern, err))
 	}
 	if network == "icmp" && port != 0 {
-		panic(fmt.Sprintf("netflow: Mux.Handle of icmp pattern %q: icmp has no port", pattern))
+		panic(fmt.Sprintf("netflow: ServeMux.Handle of icmp pattern %q: icmp has no port", pattern))
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	route := muxRoute{network, prefix, port}
 	if _, ok := m.handlers[route]; ok {
-		panic(fmt.Sprintf("netflow: Mux.Handle of %s pattern %q registered twice", network, pattern))
+		panic(fmt.Sprintf("netflow: ServeMux.Handle of %s pattern %q registered twice", network, pattern))
+	}
+	if m.handlers == nil {
+		m.handlers = make(map[muxRoute]Handler)
+		m.layers = make(map[muxFamily]*muxLayers)
 	}
 	m.handlers[route] = h
 	if !prefix.IsValid() {
@@ -152,20 +188,17 @@ func parseMuxHost(host string) (netip.Prefix, error) {
 	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
 
-// ServeFlow hands f to the handler its network and target match, else to Fallback, else rejects it.
-func (m *Mux) ServeFlow(ctx context.Context, f Flow) {
+// ServeFlow dispatches f to the handler whose pattern matches its network and
+// target, and rejects it if none does.
+func (m *ServeMux) ServeFlow(ctx context.Context, f Flow) {
 	if h := m.handler(f.Network(), f.Target()); h != nil {
 		h.ServeFlow(ctx, f)
-		return
-	}
-	if m.Fallback != nil {
-		m.Fallback.ServeFlow(ctx, f)
 		return
 	}
 	f.Reject()
 }
 
-func (m *Mux) handler(network string, target netip.AddrPort) Handler {
+func (m *ServeMux) handler(network string, target netip.AddrPort) Handler {
 	addr, port := target.Addr().Unmap(), target.Port()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -185,7 +218,7 @@ func (m *Mux) handler(network string, target netip.AddrPort) Handler {
 }
 
 // layerHandler returns the handler of network's layer prefix for port, else for any port.
-func (m *Mux) layerHandler(network string, prefix netip.Prefix, port uint16) Handler {
+func (m *ServeMux) layerHandler(network string, prefix netip.Prefix, port uint16) Handler {
 	if h, ok := m.handlers[muxRoute{network, prefix, port}]; ok {
 		return h
 	}

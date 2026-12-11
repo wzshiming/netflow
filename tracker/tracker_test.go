@@ -30,7 +30,7 @@ func (n testNet) ListenPacket(ctx context.Context, network, address string) (net
 }
 
 func TestDialerClosesOnlyTheChangedFamily(t *testing.T) {
-	tr := &Dialer{Dialer: testNet{t}, ListenConfig: testNet{t}}
+	tr := &Dialer{Dial: testNet{t}.DialContext, Listen: testNet{t}.ListenPacket}
 	ctx := t.Context()
 	tcp4, err := tr.DialContext(ctx, "tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -48,29 +48,29 @@ func TestDialerClosesOnlyTheChangedFamily(t *testing.T) {
 	}
 	defer udp6.Close()
 
-	if n := tr.CloseFamily(true); n != 1 {
-		t.Errorf("CloseFamily(IPv6) closed %d, want 1", n)
+	if n, err := tr.CloseNetwork("ip6"); n != 1 || err != nil {
+		t.Errorf("CloseNetwork(ip6) = %d, %v; want 1", n, err)
 	}
 	if _, err := udp6.WriteTo([]byte("x"), udp6.LocalAddr()); !errors.Is(err, net.ErrClosed) {
-		t.Errorf("IPv6 packet conn write after CloseFamily(IPv6) = %v, want net.ErrClosed", err)
+		t.Errorf("IPv6 packet conn write after CloseNetwork(ip6) = %v, want net.ErrClosed", err)
 	}
 	if _, err := udp4.WriteTo([]byte("x"), udp4.LocalAddr()); err != nil {
-		t.Errorf("IPv4 packet conn write after CloseFamily(IPv6) = %v, want it still open", err)
+		t.Errorf("IPv4 packet conn write after CloseNetwork(ip6) = %v, want it still open", err)
 	}
 
-	if n := tr.CloseFamily(false); n != 2 {
-		t.Errorf("CloseFamily(IPv4) closed %d, want 2", n)
+	if n, err := tr.CloseNetwork("ip4"); n != 2 || err != nil {
+		t.Errorf("CloseNetwork(ip4) = %d, %v; want 2", n, err)
 	}
 	if _, err := tcp4.Write([]byte("x")); !errors.Is(err, net.ErrClosed) {
-		t.Errorf("TCP write after CloseFamily(IPv4) = %v, want net.ErrClosed", err)
+		t.Errorf("TCP write after CloseNetwork(ip4) = %v, want net.ErrClosed", err)
 	}
-	if n := tr.CloseFamily(false); n != 0 {
-		t.Errorf("CloseFamily(IPv4) again closed %d, want 0: closed conns stay tracked", n)
+	if n, err := tr.CloseNetwork("ip4"); n != 0 || err != nil {
+		t.Errorf("CloseNetwork(ip4) again = %d, %v; want 0: closed conns stay tracked", n, err)
 	}
 }
 
 func TestDialerForgetsConnsClosedByTheirHandler(t *testing.T) {
-	tr := &Dialer{Dialer: testNet{t}, ListenConfig: testNet{t}}
+	tr := &Dialer{Dial: testNet{t}.DialContext, Listen: testNet{t}.ListenPacket}
 	conn, err := tr.DialContext(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +87,7 @@ func TestDialerForgetsConnsClosedByTheirHandler(t *testing.T) {
 }
 
 func TestConnPassesHalfCloseOn(t *testing.T) {
-	tr := &Dialer{Dialer: testNet{t}}
+	tr := &Dialer{Dial: testNet{t}.DialContext}
 	conn, err := tr.DialContext(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +120,7 @@ func TestIsIPv6(t *testing.T) {
 }
 
 func TestConnPassesTheDialledConnOnForACopy(t *testing.T) {
-	tr := &Dialer{Dialer: testNet{t}}
+	tr := &Dialer{Dial: testNet{t}.DialContext}
 	conn, err := tr.DialContext(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -138,5 +138,68 @@ func TestConnPassesTheDialledConnOnForACopy(t *testing.T) {
 	}
 	if _, ok := conn.(io.WriterTo); !ok {
 		t.Errorf("%T is no io.WriterTo, so a copy from it would leave the kernel", conn)
+	}
+}
+
+// The zero Dialer dials and listens with the zero net.Dialer and net.ListenConfig, and keeps their conns as any other.
+func TestZeroDialerDialsAndListens(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var tr Dialer
+	conn, err := tr.DialContext(t.Context(), "tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("DialContext of the zero Dialer = %v", err)
+	}
+	defer conn.Close()
+	pc, err := tr.ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenPacket of the zero Dialer = %v", err)
+	}
+	defer pc.Close()
+	if n := len(tr.conns); n != 2 {
+		t.Fatalf("the zero Dialer holds %d conns after a dial and a listen, want 2", n)
+	}
+}
+
+func TestCloseNetworkRejectsOtherNetworks(t *testing.T) {
+	tr := &Dialer{Dial: testNet{t}.DialContext}
+	conn, err := tr.DialContext(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, network := range []string{"", "ip", "tcp4", "IPv4"} {
+		n, err := tr.CloseNetwork(network)
+		if want := net.UnknownNetworkError(network); n != 0 || err != want {
+			t.Errorf("CloseNetwork(%q) = %d, %v; want 0, %v", network, n, err, want)
+		}
+	}
+	if _, err := conn.Write([]byte("x")); err != nil {
+		t.Errorf("write after CloseNetwork of unknown networks = %v, want the conn still open", err)
+	}
+}
+
+// countCloser counts its Close calls.
+type countCloser struct{ closed int }
+
+func (c *countCloser) Close() error {
+	c.closed++
+	return nil
+}
+
+// CloseNetwork closes the conns of its network and no other, also on a machine without IPv6.
+func TestCloseNetworkClosesTheConnsOfItsNetworkAlone(t *testing.T) {
+	var tr Dialer
+	v4, v6 := &countCloser{}, &countCloser{}
+	tr.add(v4, false)
+	tr.add(v6, true)
+	if n, err := tr.CloseNetwork("ip6"); n != 1 || err != nil || v6.closed != 1 || v4.closed != 0 {
+		t.Fatalf("CloseNetwork(ip6) = %d, %v, closing the IPv6 conn %d times and the IPv4 one %d; want 1, nil, once and never", n, err, v6.closed, v4.closed)
+	}
+	if n, err := tr.CloseNetwork("ip4"); n != 1 || err != nil || v4.closed != 1 {
+		t.Fatalf("CloseNetwork(ip4) = %d, %v, closing the IPv4 conn %d times; want 1, nil and once", n, err, v4.closed)
 	}
 }

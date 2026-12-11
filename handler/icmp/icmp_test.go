@@ -277,12 +277,12 @@ func TestHandlerRejectsTheFlowWhenNoSocketOpens(t *testing.T) {
 
 func TestHandlerEndsAnIdleSession(t *testing.T) {
 	fam := icmpFamilies[0]
-	env := testServe(t, &Handler{Idle: 200 * time.Millisecond}, "icmp", fam.client, fam.target, false, false)
+	env := testServe(t, &Handler{IdleTimeout: 200 * time.Millisecond}, "icmp", fam.client, fam.target, false, false)
 	start := time.Now()
 	env.request(t, echo(fam.request, 1, "x"))
 	env.returned(t, testWait)
 	if elapsed := time.Since(start); elapsed < 200*time.Millisecond {
-		t.Fatalf("session ended %v after its last echo request, want it kept for the Idle of 200ms", elapsed)
+		t.Fatalf("session ended %v after its last echo request, want it kept for the IdleTimeout of 200ms", elapsed)
 	}
 	select {
 	case <-env.socket.closed:

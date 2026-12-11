@@ -144,7 +144,7 @@ func TestWatchReportsDefaultInterfaceChanges(t *testing.T) {
 	ifaces.set(false, nil)
 	ev.c <- nil
 	c := ttReceive(t, changes)
-	if c.IPv6 || c.Old != wlan0 || c.New != nil {
+	if c.Network != "ip4" || c.Old != wlan0 || c.New != nil {
 		t.Errorf("change = %+v, want IPv4 wlan0 -> nil", c)
 	}
 }

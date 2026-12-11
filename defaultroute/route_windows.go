@@ -9,8 +9,8 @@ import (
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
-// Interface returns the interface holding the family's default route, or ErrNoDefaultRoute when there is none.
-func Interface(ipv6 bool) (*net.Interface, error) {
+// lookupInterface returns the interface holding the family's default route, or ErrNoDefaultRoute when there is none.
+func lookupInterface(ipv6 bool) (*net.Interface, error) {
 	family := winipcfg.AddressFamily(windows.AF_INET)
 	if ipv6 {
 		family = windows.AF_INET6

@@ -1,4 +1,6 @@
-// Package flowtest provides doubles of what a netflow.Handler is served: a Flow and the conn of a UDP session.
+// Package flowtest provides utilities for testing flow handlers: doubles of
+// what a netflow.Handler is served, a [Flow] and, as the conn of a UDP session,
+// a [Session].
 package flowtest
 
 import (
@@ -8,7 +10,8 @@ import (
 	"sync"
 )
 
-// Flow is a double of netflow.Flow whose Accept returns the conn it was built with.
+// A Flow is a double of netflow.Flow whose Accept returns the conn it was built
+// with.
 type Flow struct {
 	network        string
 	client, target netip.AddrPort
@@ -19,16 +22,24 @@ type Flow struct {
 	rejected bool
 }
 
-// NewFlow returns a flow of network, "tcp", "udp" or "icmp", from client to target, whose Accept returns conn: for udp a *Session.
+// NewFlow returns a new flow of network, which is "tcp", "udp" or "icmp", from
+// client to target, whose Accept returns conn. For a udp flow that is a
+// [*Session].
 func NewFlow(network string, client, target netip.AddrPort, conn net.Conn) *Flow {
 	return &Flow{network: network, client: client, target: target, conn: conn}
 }
 
-func (f *Flow) Network() string        { return f.network }
+// Network returns the network the flow was built with.
+func (f *Flow) Network() string { return f.network }
+
+// Target returns the target the flow was built with.
 func (f *Flow) Target() netip.AddrPort { return f.target }
+
+// Client returns the client the flow was built with.
 func (f *Flow) Client() netip.AddrPort { return f.client }
 
-// Accept returns the flow's conn the first time; a second call, or one after Reject, returns an error.
+// Accept returns the conn of the flow the first time. A second call, or one
+// after Reject, returns an error.
 func (f *Flow) Accept() (net.Conn, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -42,7 +53,7 @@ func (f *Flow) Accept() (net.Conn, error) {
 	return f.conn, nil
 }
 
-// Reject records that the flow was refused; after Accept it does nothing.
+// Reject records that the flow was refused. After Accept it does nothing.
 func (f *Flow) Reject() {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -97,8 +97,12 @@ func (h *hub) generation() (uint64, bool) {
 	return h.gen.Load(), h.watching.Load()
 }
 
-// Generation returns a number that grows with each route or interface change the OS announces, and whether such changes are watched at all, which the first call starts.
-// What was learnt about the routes under one generation stands until the next; where changes cannot be watched it has to be looked up again after a while.
+// Generation returns a number that grows with each route or interface change
+// the OS announces, and reports whether such changes are watched at all; the
+// first call starts the watch.
+//
+// What was learnt about the routes under one generation stands until the next.
+// Where changes cannot be watched, it has to be looked up again after a while.
 func Generation() (gen uint64, watching bool) {
 	events.start()
 	return events.generation()
@@ -118,16 +122,20 @@ func (h *hub) unsubscribe(c chan struct{}) {
 	h.mu.Unlock()
 }
 
-// Change is a change of the interface holding a family's default route.
+// Change is a change of the interface holding the default route of a network.
 type Change struct {
-	IPv6 bool
-	// Old and New are the interfaces before and after the change; nil when the family had, or has, no default route.
+	// Network is the network whose default route changed, "ip4" or "ip6".
+	Network string
+	// Old and New are the interfaces before and after the change; nil when
+	// the network had, or has, no default route.
 	Old, New *net.Interface
 }
 
+// String returns the change as a line of a log, such as
+// "IPv4 default interface eth0 -> wlan0".
 func (c Change) String() string {
 	family := "IPv4"
-	if c.IPv6 {
+	if c.Network == "ip6" {
 		family = "IPv6"
 	}
 	return fmt.Sprintf("%s default interface %s -> %s", family, ifaceName(c.Old), ifaceName(c.New))
@@ -143,12 +151,17 @@ func ifaceName(iface *net.Interface) string {
 // watchSettle is how long Watch lets a burst of route events settle before it looks the default interfaces up again.
 const watchSettle = 200 * time.Millisecond
 
-// Watch reports each change of the default-route interface of either family, as the OS announces route and interface changes,
-// until ctx ends or the OS's events fail; the channel is then closed. Changes are looked up a short moment after a burst of
-// events settles, so a route flapping within it may go unreported.
-// Watch fails with errors.ErrUnsupported on a platform without route events, or with the error that kept them from opening.
+// Watch reports each change of the interface holding the default route of
+// either network, as the OS announces route and interface changes, until ctx
+// ends or the events of the OS fail; the channel is then closed.
+//
+// Changes are looked up a short moment after a burst of events settles, so a
+// route flapping within it may go unreported.
+//
+// Watch returns an error matching [errors.ErrUnsupported] on a platform without
+// route events, or the error that kept them from opening.
 func Watch(ctx context.Context) (<-chan Change, error) {
-	return watch(ctx, events, func(ipv6 bool) (*net.Interface, error) { return Interface(ipv6) }, watchSettle)
+	return watch(ctx, events, lookupInterface, watchSettle)
 }
 
 func watch(ctx context.Context, h *hub, lookup func(ipv6 bool) (*net.Interface, error), settle time.Duration) (<-chan Change, error) {
@@ -190,7 +203,7 @@ func watch(ctx context.Context, h *hub, lookup func(ipv6 bool) (*net.Interface, 
 				if sameIface(current[i], iface) {
 					continue
 				}
-				c := Change{IPv6: i == 1, Old: current[i], New: iface}
+				c := Change{Network: networkOf(i == 1), Old: current[i], New: iface}
 				current[i] = iface
 				select {
 				case changes <- c:

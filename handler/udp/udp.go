@@ -1,5 +1,10 @@
-// Package udp relays the datagrams of a UDP session to their targets and the replies back to the client.
-// Mount its Handler on a netflow.Mux for the "udp" network, e.g. m.Handle("udp", "", &udp.Handler{Dialer: d, ListenConfig: lc}); the package registers nothing itself.
+// Package udp provides a [netflow.Handler] that relays the datagrams of a UDP
+// session to their targets and the replies back to the client.
+//
+// Register a [Handler] on a [netflow.ServeMux] for the "udp" network; the
+// package registers nothing itself:
+//
+//	mux.Handle("udp", "", &udp.Handler{ListenPacket: lc.ListenPacket})
 package udp
 
 import (
@@ -20,26 +25,62 @@ import (
 
 var _ netflow.Handler = (*Handler)(nil)
 
-// Handler serves a UDP session by relaying its datagrams to their targets and the replies back to the client; it rejects other flows.
+// A Handler serves a UDP session by relaying its datagrams to their targets and
+// the replies back to the client. It rejects the flows of other networks.
+//
+// With ListenPacket set, it relays a session full cone, through one socket.
+// Without, it relays through a conn per target, dialled with DialContext; the
+// zero value is so a Handler that dials each target with the zero [net.Dialer].
 type Handler struct {
-	// Dialer dials a "udp" conn per target when ListenConfig is nil.
-	Dialer netflow.Dialer
-	// ListenConfig, when set, relays a session full cone: through one socket from its ListenPacket, to every target, delivering datagrams from any source.
-	ListenConfig netflow.ListenConfig
-	// Idle ends a session after this long without datagrams either way to any target, and drops a target dialled through Dialer after this long without datagrams either way to it; 0 means 60s.
-	Idle time.Duration
-	// QueueLen is how many datagrams a target dialled through Dialer holds while it dials or sends; more are dropped. 0 means 64.
-	QueueLen int
-	// MaxTargets is how many targets a session relayed through Dialer may hold at once; a datagram to one more drops the target whose last datagram, either way, is the oldest.
-	// 0 means 256, a negative value no limit.
+	// DialContext dials a conn per target, with network "udp", when
+	// ListenPacket is nil. If both are nil, each target is dialled with the
+	// zero [net.Dialer].
+	//
+	// The Handler uses a dialled conn as a datagram conn: one Write per
+	// datagram, which as that of any [io.Writer] may not keep the datagram
+	// past its return, each Read taken as one reply into a buffer that
+	// holds any datagram, 65535 bytes, and Close. It calls no other method.
+	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
+
+	// ListenPacket, if not nil, relays a session full cone: through one
+	// socket it opens, with network "udp4" or "udp6" by the family of the
+	// client, which sends the datagrams of the session to every target and
+	// delivers those it receives from any source.
+	ListenPacket func(ctx context.Context, network, address string) (net.PacketConn, error)
+
+	// IdleTimeout is how long a session may last without a datagram either
+	// way to any target, and how long a target dialled through DialContext
+	// is kept without a datagram either way to it. If zero, it is 60
+	// seconds.
+	IdleTimeout time.Duration
+
+	// QueueSize is how many datagrams a target dialled through DialContext
+	// holds while it dials or sends; more are dropped. If zero, it is 64.
+	QueueSize int
+
+	// MaxTargets is how many targets a session relayed through DialContext
+	// may hold at once; a datagram to one more drops the target whose last
+	// datagram, either way, is the oldest. If zero, it is 256; if negative,
+	// there is no limit.
 	MaxTargets int
 }
 
-// ServeFlow accepts a UDP session and relays it until it idles, its conn fails or ctx ends, and then closes the session and every dialled conn or socket.
-// With ListenConfig set, it listens on one "udp4" or "udp6" socket, by the client's family, which sends the session's datagrams to their targets and returns every datagram it receives from its source; a failed listen ends the session.
-// Without ListenConfig, each target it sends to gets its own dialled conn, its datagrams relayed one for one and the replies sent back from that target; a failed dial or conn drops that target's datagrams until the next one dials again.
-// A session holds at most MaxTargets such targets, dropping the idlest for one more, and drops a target idle for Idle; a dropped target's conn is closed, a dial of it still under way has its ctx ended, and its next datagram dials again.
-// It uses such a dialled conn as a datagram conn: one Write per datagram, which as that of any io.Writer may not keep the datagram past its return, each Read taken as one reply into a buffer that holds any datagram, 65535 bytes, and Close; it calls no other method.
+// ServeFlow accepts the UDP session f and relays it until it idles, its conn
+// fails or ctx ends, and then closes the session and every conn or socket it
+// opened. The ctx of its dials and listens carries the client of the flow, as
+// [netflow.ClientAddr] returns it.
+//
+// With ListenPacket set, the socket of the session sends its datagrams to their
+// targets, and every datagram the socket receives goes to the client from its
+// source. A failed listen ends the session.
+//
+// Without ListenPacket, each target the session sends to gets its own dialled
+// conn, its datagrams relayed one for one and the replies sent back from that
+// target. A failed dial or conn drops the datagrams of that target until the
+// next one dials again. A session holds at most MaxTargets such targets,
+// dropping the idlest for one more, and drops a target idle for IdleTimeout:
+// the conn of a dropped target is closed, a dial of it still under way has its
+// ctx ended, and its next datagram dials again.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if f.Network() != "udp" {
 		f.Reject()
@@ -51,22 +92,29 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	}
 	defer conn.Close()
 	ctx = netflow.WithClientAddr(ctx, net.UDPAddrFromAddrPort(f.Client()))
-	if h.ListenConfig != nil {
+	if h.ListenPacket != nil {
 		h.serveCone(ctx, conn, f.Client())
 		return
 	}
+	dial := h.DialContext
+	if dial == nil {
+		dial = zeroDialer.DialContext
+	}
 	relaySession(ctx, conn, h.idle(), h.queueLen(), h.maxTargets(), func(ctx context.Context, target string) (net.Conn, error) {
-		return h.Dialer.DialContext(ctx, "udp", target)
+		return dial(ctx, "udp", target)
 	})
 }
 
+// zeroDialer dials for a Handler with neither a DialContext nor a ListenPacket.
+var zeroDialer net.Dialer
+
 func (h *Handler) idle() time.Duration {
-	return cmp.Or(h.Idle, 60*time.Second)
+	return cmp.Or(h.IdleTimeout, 60*time.Second)
 }
 
 func (h *Handler) queueLen() int {
-	if h.QueueLen > 0 {
-		return h.QueueLen
+	if h.QueueSize > 0 {
+		return h.QueueSize
 	}
 	return relayQueueLen
 }
@@ -75,7 +123,7 @@ func (h *Handler) maxTargets() int {
 	return cmp.Or(h.MaxTargets, relayMaxTargets)
 }
 
-// serveCone relays conn, the session of client, through one socket from h.ListenConfig until conn or the socket fails, ctx ends or the session idles.
+// serveCone relays conn, the session of client, through one socket from h.ListenPacket until conn or the socket fails, ctx ends or the session idles.
 func (h *Handler) serveCone(ctx context.Context, conn net.Conn, client netip.AddrPort) {
 	session, ok := conn.(net.PacketConn)
 	if !ok {
@@ -85,7 +133,7 @@ func (h *Handler) serveCone(ctx context.Context, conn net.Conn, client netip.Add
 	if client.Addr().Unmap().Is4() {
 		network = "udp4"
 	}
-	remote, err := h.ListenConfig.ListenPacket(ctx, network, ":0")
+	remote, err := h.ListenPacket(ctx, network, ":0")
 	if err != nil {
 		return
 	}
@@ -126,7 +174,7 @@ func relayPackets(src, dst net.PacketConn, touch func()) {
 	}
 }
 
-// relayQueueLen is the default of Handler.QueueLen.
+// relayQueueLen is the default of Handler.QueueSize.
 const relayQueueLen = 64
 
 // relayMaxTargets is the default of Handler.MaxTargets.

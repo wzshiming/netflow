@@ -1,4 +1,9 @@
-// Package tracker keeps the conns the handlers dial and listen for, so that those of a family can be closed together: when the default interface of the family changes, as package defaultroute tells, the conns made on the one before would hang until they idle out, and closing them has the clients connect again at once.
+// Package tracker keeps the conns the handlers dial and listen for, so that
+// those of a network can be closed together.
+//
+// When the default interface of a network changes, as package defaultroute
+// tells, the conns made on the one before would hang until they idle out;
+// closing them has the clients connect again at once.
 package tracker
 
 import (
@@ -8,16 +13,25 @@ import (
 	"net"
 	"net/netip"
 	"sync"
-
-	"github.com/wzshiming/netflow"
 )
 
-// Dialer dials and listens through Dialer and ListenConfig, keeping each conn it hands out until that is closed.
+// A Dialer dials and listens through Dial and Listen, keeping each conn it
+// hands out until that is closed. Its DialContext and ListenPacket methods are
+// what a handler dials and listens with:
+//
+//	d := &tracker.Dialer{}
+//	h := &tcp.Handler{DialContext: d.DialContext}
+//
+// The zero value dials and listens with the zero [net.Dialer] and
+// [net.ListenConfig]. A Dialer must not be copied after first use.
 type Dialer struct {
-	// Dialer dials.
-	Dialer netflow.Dialer
-	// ListenConfig listens.
-	ListenConfig netflow.ListenConfig
+	// Dial dials the conns. If nil, they are dialled with the zero
+	// [net.Dialer].
+	Dial func(ctx context.Context, network, address string) (net.Conn, error)
+
+	// Listen opens the packet sockets. If nil, they are opened with the
+	// zero [net.ListenConfig].
+	Listen func(ctx context.Context, network, address string) (net.PacketConn, error)
 
 	mu    sync.Mutex
 	conns map[closer]bool // the value is whether the conn is IPv6
@@ -26,12 +40,18 @@ type Dialer struct {
 type closer interface{ Close() error }
 
 var (
-	_ netflow.Dialer       = (*Dialer)(nil)
-	_ netflow.ListenConfig = (*Dialer)(nil)
+	zeroDialer       net.Dialer
+	zeroListenConfig net.ListenConfig
 )
 
+// DialContext dials address on network with Dial and returns the conn, which
+// the Dialer keeps until it is closed.
 func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	conn, err := d.Dialer.DialContext(ctx, network, address)
+	dial := d.Dial
+	if dial == nil {
+		dial = zeroDialer.DialContext
+	}
+	conn, err := dial(ctx, network, address)
 	if err != nil {
 		return nil, err
 	}
@@ -40,8 +60,14 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 	return tc, nil
 }
 
+// ListenPacket opens a packet socket at address on network with Listen and
+// returns it, which the Dialer keeps until it is closed.
 func (d *Dialer) ListenPacket(ctx context.Context, network, address string) (net.PacketConn, error) {
-	pc, err := d.ListenConfig.ListenPacket(ctx, network, address)
+	listen := d.Listen
+	if listen == nil {
+		listen = zeroListenConfig.ListenPacket
+	}
+	pc, err := listen(ctx, network, address)
 	if err != nil {
 		return nil, err
 	}
@@ -65,8 +91,23 @@ func (d *Dialer) remove(c closer) {
 	delete(d.conns, c)
 }
 
-// CloseFamily closes every conn of the family still open, IPv6 or else IPv4, returning how many it closed.
-func (d *Dialer) CloseFamily(ipv6 bool) int {
+// CloseNetwork closes every conn of network, "ip4" or "ip6", that is still
+// open, and returns how many it closed. A conn to or from an IPv4-mapped IPv6
+// address is one of "ip4". It returns a [net.UnknownNetworkError] for another
+// network.
+//
+// The network is what a Change of package defaultroute tells, so that the conns
+// made over a default route that changed are closed with
+// d.CloseNetwork(change.Network).
+func (d *Dialer) CloseNetwork(network string) (int, error) {
+	var ipv6 bool
+	switch network {
+	case "ip4":
+	case "ip6":
+		ipv6 = true
+	default:
+		return 0, net.UnknownNetworkError(network)
+	}
 	d.mu.Lock()
 	var closing []closer
 	for c, v6 := range d.conns {
@@ -78,7 +119,7 @@ func (d *Dialer) CloseFamily(ipv6 bool) int {
 	for _, c := range closing {
 		c.Close()
 	}
-	return len(closing)
+	return len(closing), nil
 }
 
 // isIPv6 reports whether addr is an IPv6 one other than an IPv4-mapped one.

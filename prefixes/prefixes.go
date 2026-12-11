@@ -1,5 +1,6 @@
-// Package prefixes computes with sets of IP prefixes: the destinations a capture takes, or leaves alone, are such sets.
-// It depends on the standard library alone.
+// Package prefixes implements functions on sets of IP prefixes, such as the
+// destinations a capture takes or leaves alone. It depends on the standard
+// library alone.
 package prefixes
 
 import (
@@ -8,9 +9,11 @@ import (
 	"sort"
 )
 
-// Less returns the addresses of set without those of carved, as disjoint masked prefixes sorted with IPv4 first.
-// The prefixes of set may overlap; the invalid ones of either are skipped.
-func Less(set, carved []netip.Prefix) []netip.Prefix {
+// Difference returns the addresses of set that are not in carved, as disjoint
+// masked prefixes sorted with IPv4 first. The prefixes of set, as those of
+// carved, may overlap; the invalid ones of either are skipped. Neither slice is
+// modified.
+func Difference(set, carved []netip.Prefix) []netip.Prefix {
 	carved = disjoint(carved)
 	var left []netip.Prefix
 	for _, s := range disjoint(set) {

@@ -11,14 +11,23 @@ import (
 
 var _ netflow.Handler = Echo{}
 
-// Echo serves an ICMP echo session by answering each echo request itself, with the echo reply carrying its sequence number and payload, so its target answers a ping without a socket or a network behind it; it rejects other flows.
-// Mount it on a netflow.Mux for the addresses that are to answer, e.g. m.Handle("icmp", "198.18.0.1", icmp.Echo{}) for the address of a TUN device.
+// Echo serves an ICMP echo session by answering each echo request itself, with
+// the echo reply carrying its sequence number and payload, so that its target
+// answers a ping without a socket or a network behind it. It rejects other
+// flows.
+//
+// Register it on a [netflow.ServeMux] for the addresses that are to answer,
+// such as the address of a TUN device:
+//
+//	mux.Handle("icmp", "198.18.0.1", icmp.Echo{})
 type Echo struct {
-	// Idle ends a session after this long without an echo request; 0 means 30s.
-	Idle time.Duration
+	// IdleTimeout is how long a session may last without an echo request.
+	// If zero, it is 30 seconds.
+	IdleTimeout time.Duration
 }
 
-// ServeFlow accepts the session and answers its echo requests until it idles, its conn fails or ctx ends, and then closes it.
+// ServeFlow accepts the session f and answers its echo requests until it idles,
+// its conn fails or ctx ends, and then closes it.
 func (h Echo) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if !isEcho(f) {
 		return
@@ -31,7 +40,7 @@ func (h Echo) ServeFlow(ctx context.Context, f netflow.Flow) {
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	reply := replyType(f.Target().Addr())
-	idle := cmp.Or(h.Idle, defaultIdle)
+	idle := cmp.Or(h.IdleTimeout, defaultIdle)
 	message := datagram.Get()
 	defer datagram.Put(message)
 	for {

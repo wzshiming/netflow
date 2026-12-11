@@ -12,13 +12,29 @@ var (
 	_ net.Listener = (*Listener)(nil)
 )
 
-// Listener is a Handler whose flows a server of the standard library accepts as the conns of a net.Listener.
-// Mount it on a Mux and serve it, e.g. l := netflow.NewListener(); m.Handle("tcp", ":80", l); go http.Serve(l, h), or srv.ServeTLS(l, "", "") for HTTPS.
+// A Listener is a [Handler] whose flows a server accepts as the conns of a
+// [net.Listener]. Register it on a [ServeMux] and serve it:
 //
-// An accepted conn is the one Flow.Accept returns, its RemoteAddr the flow's client and its LocalAddr the target the client dialled: for tcp a conn with CloseWrite, for udp also a net.PacketConn, for icmp the echo session.
-// A tcp conn that is an io.ReaderFrom, as a *net.TCPConn is, is accepted as one, and as an io.WriterTo: a server then copies into it as into the flow's own conn, net/http sending a file with sendfile(2) on Linux.
-// The flow lasts until its conn is closed, by the server or, as the flow's ctx ends, by the Listener.
-// A flow waits to be accepted for as long as its capture lets it stay unanswered, so one mounted on a Listener nobody serves is rejected as that ends; a flow arriving after Close is rejected at once.
+//	l := netflow.NewListener()
+//	mux.Handle("tcp", ":80", l)
+//	go http.Serve(l, handler)
+//
+// or, for HTTPS, with srv.ServeTLS(l, certFile, keyFile).
+//
+// An accepted conn is the one [Flow.Accept] returns, its RemoteAddr the client
+// of the flow and its LocalAddr the target the client dialled: for tcp a conn
+// with CloseWrite, for udp also a [net.PacketConn], for icmp the echo session.
+// A tcp conn that is an [io.ReaderFrom], as a [*net.TCPConn] is, is accepted as
+// one, and as an [io.WriterTo]: a server then copies into it as into the conn
+// of the flow itself, net/http sending a file with sendfile(2) on Linux.
+//
+// The flow lasts until its conn is closed, by the server or, as the ctx of the
+// flow ends, by the Listener. A flow waits to be accepted for as long as its
+// capture lets it stay unanswered, so one registered on a Listener nobody
+// serves is rejected as that ends; a flow arriving after Close is rejected at
+// once.
+//
+// A Listener must be created with [NewListener].
 type Listener struct {
 	flows     chan *listenerFlow
 	closed    chan struct{}
@@ -31,12 +47,14 @@ type listenerFlow struct {
 	conn chan *listenerConn
 }
 
-// NewListener returns a Listener with no flows, to mount on a Mux.
+// NewListener returns a new [Listener] with no flows, to register on a
+// [ServeMux].
 func NewListener() *Listener {
 	return &Listener{flows: make(chan *listenerFlow), closed: make(chan struct{})}
 }
 
-// ServeFlow hands f to an Accept and returns once the conn that returned is closed, which it does itself as ctx ends.
+// ServeFlow hands f to a call of Accept and returns once the conn that call
+// returned is closed, closing it itself as ctx ends.
 func (l *Listener) ServeFlow(ctx context.Context, f Flow) {
 	select {
 	case <-l.closed:
@@ -64,8 +82,9 @@ func (l *Listener) ServeFlow(ctx context.Context, f Flow) {
 	}
 }
 
-// Accept waits for a flow, accepts it and returns its conn; a flow that cannot be accepted any more is skipped.
-// After Close it returns net.ErrClosed.
+// Accept waits for the next flow, accepts it and returns its conn. A flow that
+// cannot be accepted any more is skipped. After Close, Accept returns
+// [net.ErrClosed].
 func (l *Listener) Accept() (net.Conn, error) {
 	for {
 		select {
@@ -100,13 +119,16 @@ func (l *Listener) Accept() (net.Conn, error) {
 	}
 }
 
-// Close ends the Listener: Accept fails, and the flows not yet accepted, as those that follow, are rejected. The conns accepted stay open.
+// Close closes the Listener. Any blocked Accept returns [net.ErrClosed], and
+// the flows not yet accepted, as those that follow, are rejected. The conns
+// already accepted stay open. Close always returns nil.
 func (l *Listener) Close() error {
 	l.closeOnce.Do(func() { close(l.closed) })
 	return nil
 }
 
-// Addr is a placeholder, as the Listener has no address of its own: each conn's LocalAddr is the target its client dialled.
+// Addr returns a placeholder address, as the Listener has none of its own: the
+// LocalAddr of each conn is the target its client dialled.
 func (l *Listener) Addr() net.Addr { return listenerAddr{} }
 
 type listenerAddr struct{}

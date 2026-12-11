@@ -25,7 +25,7 @@ const testStopBound = 3 * time.Second
 // udpRelayQuiet is how long a client waits before concluding no reply comes.
 const udpRelayQuiet = time.Second
 
-// udpRelayIdleBound is how long a sub-second Handler.Idle may take to end a session; the 60s default exceeds it.
+// udpRelayIdleBound is how long a sub-second Handler.IdleTimeout may take to end a session; the 60s default exceeds it.
 const udpRelayIdleBound = 5 * time.Second
 
 // relaySocketBuffer lets a loopback UDP socket carry a 65507-byte datagram; macOS defaults to 9216 to send and 42080 to receive.
@@ -399,7 +399,7 @@ type relayMode struct {
 var relayModes = []relayMode{
 	{"symmetric", func(t *testing.T, h *Handler) relayOpener {
 		d := newUDPRelayDialer(t)
-		h.Dialer = d
+		h.DialContext = d.DialContext
 		return relayDialled{d}
 	}},
 	{"full cone", func(t *testing.T, h *Handler) relayOpener {
@@ -425,9 +425,7 @@ func (d relayDialled) next(t *testing.T, env *testEnv) relayEnd {
 
 func (d relayDialled) opens() int { return len(d.recorded()) }
 
-var _ netflow.ListenConfig = (*coneListener)(nil)
-
-// coneListener is a ListenConfig recording each ListenPacket call and answering it with a new coneSocket, or with err once failing, or a coneStalled once stalled.
+// coneListener records each ListenPacket call and answering it with a new coneSocket, or with err once failing, or a coneStalled once stalled.
 type coneListener struct {
 	mu      sync.Mutex
 	calls   []fakeDial
@@ -695,11 +693,11 @@ func (c coneStalled) ReadFrom(b []byte) (int, net.Addr, error) {
 
 func (c coneStalled) WriteTo(b []byte, _ net.Addr) (int, error) { return c.Write(b) }
 
-// coneSetup gives h a fresh coneListener as its ListenConfig and a udpRelayDialer as its Dialer.
+// coneSetup gives h a fresh coneListener for its ListenPacket and a udpRelayDialer for its DialContext.
 func coneSetup(t *testing.T, h *Handler) (*coneListener, *udpRelayDialer) {
 	t.Helper()
 	listener, dialer := newConeListener(t), newUDPRelayDialer(t)
-	h.ListenConfig, h.Dialer = listener, dialer
+	h.ListenPacket, h.DialContext = listener.ListenPacket, dialer.DialContext
 	return listener, dialer
 }
 

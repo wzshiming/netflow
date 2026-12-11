@@ -2,6 +2,7 @@ package defaultroute
 
 import (
 	"errors"
+	"net"
 	"testing"
 )
 
@@ -59,5 +60,29 @@ func TestPickDefaultRouteWithoutUsableCandidateReturnsErrNoDefaultRoute(t *testi
 				t.Errorf("pickDefaultRoute(%+v) = (%d, %v), want ErrNoDefaultRoute", tc.candidates, got, err)
 			}
 		})
+	}
+}
+
+func TestInterfaceRejectsOtherNetworks(t *testing.T) {
+	for _, network := range []string{"", "ip", "tcp4", "IPv6"} {
+		iface, err := Interface(network)
+		if want := net.UnknownNetworkError(network); iface != nil || err != want {
+			t.Errorf("Interface(%q) = %v, %v; want nil, %v", network, iface, err, want)
+		}
+	}
+}
+
+// Interface answers for both networks with an interface or with an error that tells why there is none.
+func TestInterfaceOfBothNetworks(t *testing.T) {
+	for _, network := range []string{"ip4", "ip6"} {
+		iface, err := Interface(network)
+		switch {
+		case err == nil && iface != nil:
+			t.Logf("Interface(%q) = %s", network, iface.Name)
+		case err != nil && iface == nil:
+			t.Logf("Interface(%q): %v", network, err)
+		default:
+			t.Errorf("Interface(%q) = %v, %v; want an interface or an error", network, iface, err)
+		}
 	}
 }
