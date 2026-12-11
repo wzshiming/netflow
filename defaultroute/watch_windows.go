@@ -35,7 +35,7 @@ func (e *windowsEvents) notify() {
 	}
 }
 
-func (e *windowsEvents) wait() error {
+func (e *windowsEvents) Wait() error {
 	<-e.c
 	return nil
 }

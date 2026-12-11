@@ -44,7 +44,7 @@ func testServe(t *testing.T, h *Handler, network string) *testEnv {
 	t.Cleanup(func() { client.Close() })
 	client.SetDeadline(time.Now().Add(testWait))
 	ctx, cancel := context.WithCancel(context.Background())
-	env := &testEnv{flow: flowtest.NewFlow(network, testClient, testTarget, addressedConn{served}), client: client, cancel: cancel, done: make(chan struct{})}
+	env := &testEnv{flow: flowtest.NewFlow(network, testTarget, testClient, addressedConn{served}), client: client, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(env.done)
 		h.ServeFlow(ctx, env.flow)

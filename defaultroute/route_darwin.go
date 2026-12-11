@@ -11,11 +11,7 @@ import (
 
 // lookupInterface returns the interface holding the family's default route, or ErrNoDefaultRoute when there is none.
 func lookupInterface(ipv6 bool) (*net.Interface, error) {
-	af := unix.AF_INET
-	if ipv6 {
-		af = unix.AF_INET6
-	}
-	rib, err := route.FetchRIB(af, route.RIBTypeRoute, 0)
+	rib, err := route.FetchRIB(family(ipv6), route.RIBTypeRoute, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -30,11 +26,16 @@ func lookupInterface(ipv6 bool) (*net.Interface, error) {
 	return net.InterfaceByIndex(index)
 }
 
-func defaultRouteIndex(msgs []route.Message, ipv6 bool) (int, error) {
-	family := unix.AF_INET
+// family returns the address family of IPv6 or else IPv4.
+func family(ipv6 bool) int {
 	if ipv6 {
-		family = unix.AF_INET6
+		return unix.AF_INET6
 	}
+	return unix.AF_INET
+}
+
+func defaultRouteIndex(msgs []route.Message, ipv6 bool) (int, error) {
+	af := family(ipv6)
 	index, found := 0, false
 	for _, msg := range msgs {
 		m, ok := msg.(*route.RouteMessage)
@@ -42,7 +43,7 @@ func defaultRouteIndex(msgs []route.Message, ipv6 bool) (int, error) {
 		if !ok || m.Flags&unix.RTF_UP == 0 || m.Flags&(unix.RTF_IFSCOPE|unix.RTF_HOST) != 0 {
 			continue
 		}
-		if len(m.Addrs) <= unix.RTAX_DST || !zeroAddr(m.Addrs[unix.RTAX_DST]) || m.Addrs[unix.RTAX_DST].Family() != family {
+		if len(m.Addrs) <= unix.RTAX_DST || !zeroAddr(m.Addrs[unix.RTAX_DST]) || m.Addrs[unix.RTAX_DST].Family() != af {
 			continue
 		}
 		if len(m.Addrs) > unix.RTAX_NETMASK && m.Addrs[unix.RTAX_NETMASK] != nil && !zeroAddr(m.Addrs[unix.RTAX_NETMASK]) {

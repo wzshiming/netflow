@@ -8,6 +8,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/wzshiming/netflow/internal/evict"
+	"github.com/wzshiming/netflow/internal/positive"
 )
 
 // DefaultQueueLen is how many datagrams a session holds for its handler when
@@ -42,11 +45,8 @@ func NewSession(queueLen int) *Session {
 }
 
 func newSession(queueLen int, clock *atomic.Uint64, onClose func()) *Session {
-	if queueLen <= 0 {
-		queueLen = DefaultQueueLen
-	}
 	return &Session{
-		queue:        make(chan Datagram, queueLen),
+		queue:        make(chan Datagram, positive.Or(queueLen, DefaultQueueLen)),
 		readDeadline: newDeadline(),
 		closed:       make(chan struct{}),
 		onClose:      onClose,
@@ -147,6 +147,9 @@ type entry[V any] struct {
 	value   V
 }
 
+// idler reports whether the last datagram of a's session, either way, is older than that of b's.
+func idler[V any](a, b *entry[V]) bool { return a.session.active.Load() < b.session.active.Load() }
+
 // Session returns the live session of key and its value, first starting one
 // if none is live: start is called with it, while no session of t starts or
 // ends, and returns its value. It may start the flow of the session, but not
@@ -167,15 +170,10 @@ func (t *Sessions[K, V]) Session(key K, start func(*Session) V) (s *Session, v V
 		if t.live == nil {
 			t.live = map[K]*entry[V]{}
 		}
-		// Finding the idlest looks at every session, which only a key beyond the limit pays for.
 		if t.Max > 0 && len(t.live) >= t.Max {
-			var idlestKey K
-			for k, e := range t.live {
-				if idlest == nil || e.session.active.Load() < idlest.active.Load() {
-					idlestKey, idlest = k, e.session
-				}
+			if e, ok := evict.Least(t.live, idler[V]); ok {
+				idlest = e.session
 			}
-			delete(t.live, idlestKey)
 		}
 		e = &entry[V]{}
 		e.session = newSession(t.QueueLen, &t.clock, func() { t.remove(key, e) })

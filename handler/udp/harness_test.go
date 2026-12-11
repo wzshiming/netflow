@@ -62,7 +62,7 @@ func testServeCtx(t *testing.T, ctx context.Context, h *Handler, network string,
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	env := &testEnv{client: client, target: target, session: flowtest.NewSession(client, target), cancel: cancel, done: make(chan struct{})}
-	env.flow = flowtest.NewFlow(network, client, target, env.session)
+	env.flow = flowtest.NewFlow(network, target, client, env.session)
 	go func() {
 		defer close(env.done)
 		h.ServeFlow(ctx, env.flow)

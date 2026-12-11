@@ -25,8 +25,10 @@ import (
 	"golang.org/x/net/quic"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/addrport"
 	"github.com/wzshiming/netflow/internal/datagram"
 	"github.com/wzshiming/netflow/internal/idle"
+	"github.com/wzshiming/netflow/internal/positive"
 )
 
 var _ netflow.Handler = (*Handler)(nil)
@@ -60,7 +62,7 @@ type Handler struct {
 
 	// IdleTimeout is how long a session may last without a datagram either
 	// way to any target, and how long a target of it is served without a
-	// datagram either way to it. If zero, it is 60 seconds.
+	// datagram either way to it. If zero or negative, it is 60 seconds.
 	//
 	// A connection ends before that if it idles for the MaxIdleTimeout of
 	// Config, which is 30 seconds if zero.
@@ -94,10 +96,10 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	s := &session{
 		ctx:        ctx,
 		conn:       pc,
-		client:     net.UDPAddrFromAddrPort(unmap(f.Client())),
+		client:     net.UDPAddrFromAddrPort(addrport.Unmap(f.Client())),
 		config:     h.Config,
 		serveConn:  h.ServeConn,
-		idleFor:    cmp.Or(h.IdleTimeout, 60*time.Second),
+		idleFor:    positive.Or(h.IdleTimeout, 60*time.Second),
 		maxTargets: cmp.Or(h.MaxTargets, 16),
 		targets:    make(map[netip.AddrPort]*target),
 	}
@@ -109,11 +111,6 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	s.read()
 	s.end()
 	s.workers.Wait()
-}
-
-// unmap returns addr with an IPv4-mapped IPv6 address as IPv4.
-func unmap(addr netip.AddrPort) netip.AddrPort {
-	return netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())
 }
 
 // session is a UDP session being served: its conn and the targets its client sent datagrams to.
@@ -153,7 +150,7 @@ func (s *session) read() {
 		if !ok {
 			continue
 		}
-		tg, ended := s.target(unmap(udpAddr.AddrPort()))
+		tg, ended := s.target(addrport.Unmap(udpAddr.AddrPort()))
 		if ended {
 			return
 		}

@@ -70,7 +70,7 @@ func testServeUDP(t *testing.T, dnsServers, target, until string) string {
 	session := flowtest.NewSession(testClient, to)
 	// A DNS query for the A record of example.com: the mirror at port 53 answers nothing else.
 	session.Send([]byte("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01"), to)
-	return testServeLogged(t, dnsServers, flowtest.NewFlow("udp", testClient, to, session), until)
+	return testServeLogged(t, dnsServers, flowtest.NewFlow("udp", to, testClient, session), until)
 }
 
 // testServeLogged serves f with the handler of the space-separated DNS servers of dnsServers, through dial and listen functions that all fail, until it logged until, and returns what it logged once ServeFlow returned.
@@ -148,7 +148,7 @@ func TestHandlerDialsTCPToTheFlowsTarget(t *testing.T) {
 		peer.Close()
 	})
 	to := netip.MustParseAddrPort("192.0.2.9:443")
-	logged := testServeLogged(t, "", flowtest.NewFlow("tcp", testClient, to, conn), " rejected\n")
+	logged := testServeLogged(t, "", flowtest.NewFlow("tcp", to, testClient, conn), " rejected\n")
 	want := "198.18.0.1:4000 -> tcp 192.0.2.9:443\n198.18.0.1:4000 -> tcp 192.0.2.9:443: dial tcp 192.0.2.9:443: dial refused\n198.18.0.1:4000 -> tcp 192.0.2.9:443 rejected\n"
 	if logged != want {
 		t.Errorf("logged %q, want the flow's line, its failed dial and its rejection:\n%s", logged, want)
@@ -172,7 +172,7 @@ func TestHandlerAsksTheDNSServerForTCPPort53(t *testing.T) {
 	})
 	go peer.Write([]byte("\x00\x1d\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01"))
 	target := netip.MustParseAddrPort("192.0.2.53:53")
-	logged := testServeLogged(t, "203.0.113.5:5353", flowtest.NewFlow("tcp", testClient, target, flowConn{conn, target}), testDialTarget)
+	logged := testServeLogged(t, "203.0.113.5:5353", flowtest.NewFlow("tcp", target, testClient, flowConn{conn, target}), testDialTarget)
 	if !strings.HasPrefix(logged, "198.18.0.1:4000 -> tcp 192.0.2.53:53\n"+testDialTarget) {
 		t.Errorf("logged %q, want first the flow's line and then the failed tcp dial %q to the DNS server", logged, testDialTarget)
 	}
@@ -186,7 +186,7 @@ func TestHandlerRejectsAnICMPSessionWithoutASocket(t *testing.T) {
 			conn.Close()
 			peer.Close()
 		})
-		served := flowtest.NewFlow("icmp", netip.MustParseAddrPort("198.18.0.1:7"), netip.MustParseAddrPort("192.0.2.9:0"), conn)
+		served := flowtest.NewFlow("icmp", netip.MustParseAddrPort("192.0.2.9:0"), netip.MustParseAddrPort("198.18.0.1:7"), conn)
 		c.Handler(nil, nil).ServeFlow(t.Context(), served)
 		if !served.Rejected() {
 			t.Errorf("icmp flow not rejected with ICMP %v though no ICMP socket can be opened", c.ICMP)
@@ -201,7 +201,7 @@ func TestHandlerAnswersICMPEchoToItsOwnAddresses(t *testing.T) {
 		conn.Close()
 		peer.Close()
 	})
-	served := flowtest.NewFlow("icmp", netip.MustParseAddrPort("198.18.0.2:7"), netip.MustParseAddrPort("198.18.0.1:0"), conn)
+	served := flowtest.NewFlow("icmp", netip.MustParseAddrPort("198.18.0.1:0"), netip.MustParseAddrPort("198.18.0.2:7"), conn)
 	c := Config{ICMP: true, ICMPListenConfig: refusedICMP, Echo: []netip.Addr{netip.MustParseAddr("198.18.0.1")}}
 	go c.Handler(nil, nil).ServeFlow(t.Context(), served)
 	peer.SetDeadline(time.Now().Add(10 * time.Second))
@@ -246,7 +246,7 @@ func TestHandlerServesTheReadyPage(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer conn.Close()
-		go h.ServeFlow(t.Context(), flowtest.NewFlow("tcp", testClient, netip.MustParseAddrPort(target), conn))
+		go h.ServeFlow(t.Context(), flowtest.NewFlow("tcp", netip.MustParseAddrPort(target), testClient, conn))
 		peer.SetDeadline(time.Now().Add(10 * time.Second))
 		fmt.Fprintf(peer, "GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", target)
 		resp, err := nethttp.ReadResponse(bufio.NewReader(peer), nil)
@@ -286,7 +286,7 @@ func TestHandlerLogsWithItsLogger(t *testing.T) {
 		peer.Close()
 	})
 	to := netip.MustParseAddrPort("192.0.2.9:443")
-	c.Handler(refusedDial, refusedListen).ServeFlow(t.Context(), flowtest.NewFlow("tcp", testClient, to, conn))
+	c.Handler(refusedDial, refusedListen).ServeFlow(t.Context(), flowtest.NewFlow("tcp", to, testClient, conn))
 	want := "198.18.0.1:4000 -> tcp 192.0.2.9:443\n198.18.0.1:4000 -> tcp 192.0.2.9:443: dial tcp 192.0.2.9:443: dial refused\n198.18.0.1:4000 -> tcp 192.0.2.9:443 rejected\n"
 	if got := logged.String(); got != want {
 		t.Errorf("Logger got %q, want the flow's line, its failed dial and its rejection:\n%s", got, want)
@@ -305,7 +305,7 @@ func TestHandlerServesItsReadyPage(t *testing.T) {
 		conn.Close()
 		peer.Close()
 	})
-	go h.ServeFlow(t.Context(), flowtest.NewFlow("tcp", testClient, netip.MustParseAddrPort("198.18.0.2:80"), conn))
+	go h.ServeFlow(t.Context(), flowtest.NewFlow("tcp", netip.MustParseAddrPort("198.18.0.2:80"), testClient, conn))
 	peer.SetDeadline(time.Now().Add(10 * time.Second))
 	go fmt.Fprint(peer, "GET /x HTTP/1.1\r\nHost: 198.18.0.2\r\nConnection: close\r\n\r\n")
 	resp, err := nethttp.ReadResponse(bufio.NewReader(peer), nil)

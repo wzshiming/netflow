@@ -101,7 +101,7 @@ func testServe(t *testing.T, h *Handler, network string, config *quic.Config) *t
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	env := &testEnv{flow: flowtest.NewFlow(network, testClient, testTarget, session), session: session, endpoint: endpoint, config: config, cancel: cancel, done: make(chan struct{})}
+	env := &testEnv{flow: flowtest.NewFlow(network, testTarget, testClient, session), session: session, endpoint: endpoint, config: config, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(env.done)
 		h.ServeFlow(ctx, env.flow)

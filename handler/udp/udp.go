@@ -21,7 +21,9 @@ import (
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/internal/connwrap"
 	"github.com/wzshiming/netflow/internal/datagram"
+	"github.com/wzshiming/netflow/internal/evict"
 	"github.com/wzshiming/netflow/internal/idle"
+	"github.com/wzshiming/netflow/internal/positive"
 )
 
 var _ netflow.Handler = (*Handler)(nil)
@@ -51,12 +53,13 @@ type Handler struct {
 
 	// IdleTimeout is how long a session may last without a datagram either
 	// way to any target, and how long a target dialled through DialContext
-	// is kept without a datagram either way to it. If zero, it is 60
-	// seconds.
+	// is kept without a datagram either way to it. If zero or negative, it
+	// is 60 seconds.
 	IdleTimeout time.Duration
 
 	// QueueSize is how many datagrams a target dialled through DialContext
-	// holds while it dials or sends; more are dropped. If zero, it is 64.
+	// holds while it dials or sends; more are dropped. If zero or negative,
+	// it is 64.
 	QueueSize int
 
 	// MaxTargets is how many targets a session relayed through DialContext
@@ -104,14 +107,11 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 }
 
 func (h *Handler) idle() time.Duration {
-	return cmp.Or(h.IdleTimeout, 60*time.Second)
+	return positive.Or(h.IdleTimeout, 60*time.Second)
 }
 
 func (h *Handler) queueLen() int {
-	if h.QueueSize > 0 {
-		return h.QueueSize
-	}
-	return relayQueueLen
+	return positive.Or(h.QueueSize, relayQueueLen)
 }
 
 func (h *Handler) maxTargets() int {
@@ -286,7 +286,7 @@ func (s *sessionRelay) relayQueries() {
 }
 
 // target returns the session's target at addr, starting it if new; nil once the session ended.
-// A new target beyond maxTargets first drops the one whose last datagram is the oldest. Finding it looks at every target, which only a target beyond the limit pays for.
+// A new target beyond maxTargets first drops the one whose last datagram is the oldest.
 func (s *sessionRelay) target(addr netip.AddrPort) *sessionTarget {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -298,17 +298,9 @@ func (s *sessionRelay) target(addr netip.AddrPort) *sessionTarget {
 		return tg
 	}
 	if s.maxTargets > 0 && len(s.targets) >= s.maxTargets {
-		var (
-			idlest  netip.AddrPort
-			evicted *sessionTarget
-		)
-		for a, tg := range s.targets {
-			if evicted == nil || tg.active.Load() < evicted.active.Load() {
-				idlest, evicted = a, tg
-			}
+		if idlest, ok := evict.Least(s.targets, func(a, b *sessionTarget) bool { return a.active.Load() < b.active.Load() }); ok {
+			idlest.close()
 		}
-		delete(s.targets, idlest)
-		evicted.close()
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	tg := &sessionTarget{queue: make(chan queued, s.queueLen), ctx: ctx, cancel: cancel}

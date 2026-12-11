@@ -29,7 +29,6 @@
 package tcp
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -42,6 +41,7 @@ import (
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/internal/connwrap"
 	"github.com/wzshiming/netflow/internal/idle"
+	"github.com/wzshiming/netflow/internal/positive"
 )
 
 var _ netflow.Handler = (*Handler)(nil)
@@ -57,7 +57,8 @@ type Handler struct {
 	DialContext netflow.DialFunc
 
 	// HalfCloseTimeout is how long a flow may last without a byte in the
-	// direction a half-close left open. If zero, it is 60 seconds.
+	// direction a half-close left open. If zero or negative, it is 60
+	// seconds.
 	HalfCloseTimeout time.Duration
 }
 
@@ -83,7 +84,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 }
 
 func (h *Handler) halfCloseIdle() time.Duration {
-	return cmp.Or(h.HalfCloseTimeout, 60*time.Second)
+	return positive.Or(h.HalfCloseTimeout, 60*time.Second)
 }
 
 var bufferPool = sync.Pool{New: func() any { return new([32 * 1024]byte) }}

@@ -105,6 +105,12 @@ func TestConnPassesHalfCloseOn(t *testing.T) {
 	}
 }
 
+// otherAddr is an address of none of the types of the standard library, read by its String.
+type otherAddr string
+
+func (a otherAddr) Network() string { return "other" }
+func (a otherAddr) String() string  { return string(a) }
+
 func TestIsIPv6(t *testing.T) {
 	for _, tc := range []struct {
 		addr net.Addr
@@ -114,6 +120,12 @@ func TestIsIPv6(t *testing.T) {
 		{&net.UDPAddr{IP: net.IPv6loopback, Port: 5}, true},
 		{&net.TCPAddr{IP: net.ParseIP("::ffff:1.2.3.4"), Port: 5}, false},
 		{&net.UDPAddr{IP: net.IPv6zero, Port: 5}, true},
+		{&net.IPAddr{IP: net.IPv6loopback}, true},
+		{&net.IPAddr{IP: net.IPv4(1, 2, 3, 4)}, false},
+		{(*net.UDPAddr)(nil), false},
+		{otherAddr("[2001:db8::1]:5"), true},
+		{otherAddr("192.0.2.1:5"), false},
+		{otherAddr("not an address"), false},
 		{nil, false},
 	} {
 		if got := isIPv6(tc.addr); got != tc.want {

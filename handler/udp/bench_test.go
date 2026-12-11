@@ -101,7 +101,7 @@ func BenchmarkRelay(b *testing.B) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				h.ServeFlow(ctx, flowtest.NewFlow("udp", testClient, target, session))
+				h.ServeFlow(ctx, flowtest.NewFlow("udp", target, testClient, session))
 			}()
 			datagram := udpRelayDatagram(1200, 'q')
 			benchRoundTrip(b, session, datagram, target)
@@ -130,7 +130,7 @@ func BenchmarkSession(b *testing.B) {
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					h.ServeFlow(ctx, flowtest.NewFlow("udp", testClient, target, session))
+					h.ServeFlow(ctx, flowtest.NewFlow("udp", target, testClient, session))
 				}()
 				benchRoundTrip(b, session, datagram, target)
 				cancel()

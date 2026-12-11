@@ -115,7 +115,7 @@ func TestHandlerLogsATCPFlowAndTheBytesItCarried(t *testing.T) {
 		peer.Write([]byte("hello"))
 		io.Copy(io.Discard, peer)
 	}()
-	served := flowtest.NewFlow("tcp", testClient, netip.MustParseAddrPort("192.0.2.9:443"), conn)
+	served := flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.0.2.9:443"), testClient, conn)
 	Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 		c, err := f.Accept()
 		if err != nil {
@@ -142,7 +142,7 @@ func TestHandlerLogsAFlowLeftUnacceptedAsRejected(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			captured, logger := testLogger()
-			served := flowtest.NewFlow("icmp", netip.MustParseAddrPort("198.18.0.2:7"), netip.MustParseAddrPort("192.0.2.9:0"), nil)
+			served := flowtest.NewFlow("icmp", netip.MustParseAddrPort("192.0.2.9:0"), netip.MustParseAddrPort("198.18.0.2:7"), nil)
 			Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) { serve(f) }), logger).ServeFlow(t.Context(), served)
 			want := "198.18.0.2 -> icmp 192.0.2.9\n198.18.0.2 -> icmp 192.0.2.9 rejected\n"
 			if got := captured.String(); got != want {
@@ -159,7 +159,7 @@ func TestHandlerLogsEachFurtherTargetOfAUDPSessionOnce(t *testing.T) {
 	for _, target := range []netip.AddrPort{first, second, first, second} {
 		session.Send([]byte("datagram"), target)
 	}
-	served := flowtest.NewFlow("udp", testClient, first, session)
+	served := flowtest.NewFlow("udp", first, testClient, session)
 	Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 		c, err := f.Accept()
 		if err != nil {
@@ -210,7 +210,7 @@ func testReadTargets(t *testing.T, first netip.AddrPort, targets []netip.AddrPor
 			}
 		}
 		logged = captured.String()[started:]
-	}), logger).ServeFlow(t.Context(), flowtest.NewFlow("udp", testClient, first, session))
+	}), logger).ServeFlow(t.Context(), flowtest.NewFlow("udp", first, testClient, session))
 	return logged
 }
 
@@ -268,7 +268,7 @@ func TestHandlerCountsTheBytesOfACopy(t *testing.T) {
 		peer.CloseWrite()
 		io.Copy(io.Discard, peer)
 	}()
-	served := flowtest.NewFlow("tcp", testClient, netip.MustParseAddrPort("192.0.2.9:443"), accepted)
+	served := flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.0.2.9:443"), testClient, accepted)
 	Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 		c, err := f.Accept()
 		if err != nil {
@@ -327,7 +327,7 @@ func (s benchSession) WriteTo(b []byte, _ net.Addr) (int, error) { return len(b)
 // BenchmarkLogPacketConnReadFrom reads the datagrams of a UDP session being logged, all to the target of its first.
 func BenchmarkLogPacketConnReadFrom(b *testing.B) {
 	target := netip.MustParseAddrPort("192.0.2.9:5000")
-	served := flowtest.NewFlow("udp", testClient, target, benchSession{target: net.UDPAddrFromAddrPort(target)})
+	served := flowtest.NewFlow("udp", target, testClient, benchSession{target: net.UDPAddrFromAddrPort(target)})
 	Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 		c, err := f.Accept()
 		if err != nil {
@@ -382,7 +382,7 @@ func TestHandlerLogsToALoggerOfAnyKind(t *testing.T) {
 		}
 		lines = append(lines, fmt.Sprint(v...))
 	})
-	f := flowtest.NewFlow("icmp", netip.MustParseAddrPort("198.18.0.2:7"), netip.MustParseAddrPort("192.0.2.9:0"), nil)
+	f := flowtest.NewFlow("icmp", netip.MustParseAddrPort("192.0.2.9:0"), netip.MustParseAddrPort("198.18.0.2:7"), nil)
 	Handler(netflow.RejectHandler(), logger).ServeFlow(t.Context(), f)
 	want := []string{"198.18.0.2 -> icmp 192.0.2.9", "198.18.0.2 -> icmp 192.0.2.9 rejected"}
 	if !slices.Equal(lines, want) {
@@ -400,10 +400,22 @@ func TestANilLoggerIsTheDefaultOne(t *testing.T) {
 	log.SetFlags(0)
 	for _, logger := range []Logger{nil, (*log.Logger)(nil)} {
 		captured.Reset()
-		f := flowtest.NewFlow("icmp", netip.MustParseAddrPort("198.18.0.2:7"), netip.MustParseAddrPort("192.0.2.9:0"), nil)
+		f := flowtest.NewFlow("icmp", netip.MustParseAddrPort("192.0.2.9:0"), netip.MustParseAddrPort("198.18.0.2:7"), nil)
 		Handler(netflow.RejectHandler(), logger).ServeFlow(t.Context(), f)
 		if want := "198.18.0.2 -> icmp 192.0.2.9 rejected\n"; !strings.HasSuffix(captured.String(), want) {
 			t.Errorf("Handler with logger %#v logged %q to log.Default, want it to end in %q", logger, captured.String(), want)
 		}
+	}
+}
+
+func TestOrDefault(t *testing.T) {
+	for _, logger := range []Logger{nil, (*log.Logger)(nil)} {
+		if got := OrDefault(logger); got != log.Default() {
+			t.Errorf("OrDefault(%#v) = %v, want log.Default()", logger, got)
+		}
+	}
+	l := log.New(io.Discard, "", 0)
+	if got := OrDefault(l); got != l {
+		t.Errorf("OrDefault(l) = %v, want l", got)
 	}
 }

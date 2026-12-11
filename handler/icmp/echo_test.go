@@ -25,7 +25,7 @@ func testServeEcho(t *testing.T, h Echo, network string, client, target netip.Ad
 	ctx, cancel := context.WithCancel(context.Background())
 	served, ours := net.Pipe()
 	env := &echoEnv{
-		flow:   flowtest.NewFlow(network, netip.AddrPortFrom(client, 0x1234), netip.AddrPortFrom(target, 0), served),
+		flow:   flowtest.NewFlow(network, netip.AddrPortFrom(target, 0), netip.AddrPortFrom(client, 0x1234), served),
 		client: ours,
 		cancel: cancel,
 		done:   make(chan struct{}),

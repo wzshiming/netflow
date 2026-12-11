@@ -10,9 +10,5 @@ func openRouteEvents() (routeEvents, error) {
 	if err != nil {
 		return nil, err
 	}
-	return linuxEvents{m}, nil
+	return m, nil
 }
-
-type linuxEvents struct{ m *netlink.Monitor }
-
-func (e linuxEvents) wait() error { return e.m.Wait() }

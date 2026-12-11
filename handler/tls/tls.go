@@ -13,15 +13,14 @@
 package tls
 
 import (
-	"cmp"
 	"context"
 	"crypto/tls"
-	"errors"
 	"net"
-	"sync"
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/capture"
+	"github.com/wzshiming/netflow/internal/positive"
 )
 
 var _ netflow.Handler = (*Handler)(nil)
@@ -47,7 +46,7 @@ type Handler struct {
 	Handler netflow.Handler
 
 	// HandshakeTimeout is how long the handshake of a flow may take. If
-	// zero, it is 10 seconds.
+	// zero or negative, it is 10 seconds.
 	HandshakeTimeout time.Duration
 }
 
@@ -66,47 +65,14 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	}
 	conn := tls.Server(raw, h.Config)
 	defer conn.Close()
-	handshakeCtx, cancel := context.WithTimeout(ctx, cmp.Or(h.HandshakeTimeout, 10*time.Second))
+	handshakeCtx, cancel := context.WithTimeout(ctx, positive.Or(h.HandshakeTimeout, 10*time.Second))
 	err = conn.HandshakeContext(handshakeCtx)
 	cancel()
 	if err != nil {
 		return
 	}
-	h.Handler.ServeFlow(ctx, &flow{Flow: f, conn: conn})
-}
-
-// flow is a flow accepted already, whose conn is the TLS connection on that of the flow it wraps.
-type flow struct {
-	// Flow is the flow taken, for its network, target and client.
-	netflow.Flow
-	conn *tls.Conn
-
-	mu       sync.Mutex
-	accepted bool
-	rejected bool
-}
-
-// Accept returns the TLS connection the first time.
-func (f *flow) Accept() (net.Conn, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.accepted {
-		return nil, errors.New("tls: flow accepted twice")
-	}
-	if f.rejected {
-		return nil, errors.New("tls: flow accepted after Reject")
-	}
-	f.accepted = true
-	return f.conn, nil
-}
-
-// Reject closes the TLS connection, which is all that is left to refuse the client with. After Accept it does nothing.
-func (f *flow) Reject() {
-	f.mu.Lock()
-	answered := f.accepted || f.rejected
-	f.rejected = f.rejected || !f.accepted
-	f.mu.Unlock()
-	if !answered {
-		f.conn.Close()
-	}
+	// The flow is accepted already, so its Reject can only close the TLS connection.
+	h.Handler.ServeFlow(ctx, capture.NewFlow(f.Network(), f.Target(), f.Client(),
+		func() (net.Conn, error) { return conn, nil },
+		func() { conn.Close() }))
 }

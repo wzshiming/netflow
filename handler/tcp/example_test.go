@@ -38,7 +38,7 @@ func Example() {
 	// A flow to the target, as a capture would hand it over.
 	conn, client := net.Pipe()
 	target := netip.MustParseAddrPort(ln.Addr().String())
-	f := flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.168.1.2:40000"), target, conn)
+	f := flowtest.NewFlow("tcp", target, netip.MustParseAddrPort("192.168.1.2:40000"), conn)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go mux.ServeFlow(ctx, f)

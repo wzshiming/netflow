@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/wzshiming/netflow/internal/addrport"
 )
 
 // A Session is a double of the conn the Accept of a udp flow returns. The
@@ -99,8 +101,7 @@ func (s *Session) WriteTo(b []byte, addr net.Addr) (int, error) {
 	if s.Closed() {
 		return 0, net.ErrClosed
 	}
-	from := src.AddrPort()
-	s.replies.push(datagram{bytes.Clone(b), netip.AddrPortFrom(from.Addr().Unmap(), from.Port())})
+	s.replies.push(datagram{bytes.Clone(b), addrport.Unmap(src.AddrPort())})
 	return len(b), nil
 }
 

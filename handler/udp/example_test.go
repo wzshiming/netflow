@@ -43,7 +43,7 @@ func Example() {
 	session := flowtest.NewSession(client, target)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go mux.ServeFlow(ctx, flowtest.NewFlow("udp", client, target, session))
+	go mux.ServeFlow(ctx, flowtest.NewFlow("udp", target, client, session))
 
 	session.Send([]byte("hello"), target)
 	reply, from, ok := session.NextReply(10 * time.Second)

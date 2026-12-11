@@ -1,12 +1,12 @@
 package icmp
 
 import (
-	"cmp"
 	"context"
 	"time"
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/internal/datagram"
+	"github.com/wzshiming/netflow/internal/positive"
 )
 
 var _ netflow.Handler = Echo{}
@@ -22,14 +22,15 @@ var _ netflow.Handler = Echo{}
 //	mux.Handle("icmp", "198.18.0.1", icmp.Echo{})
 type Echo struct {
 	// IdleTimeout is how long a session may last without an echo request.
-	// If zero, it is 30 seconds.
+	// If zero or negative, it is 30 seconds.
 	IdleTimeout time.Duration
 }
 
 // ServeFlow accepts the session f and answers its echo requests until it idles,
 // its conn fails or ctx ends, and then closes it.
 func (h Echo) ServeFlow(ctx context.Context, f netflow.Flow) {
-	if !isEcho(f) {
+	if f.Network() != "icmp" {
+		f.Reject()
 		return
 	}
 	conn, err := f.Accept()
@@ -40,7 +41,7 @@ func (h Echo) ServeFlow(ctx context.Context, f netflow.Flow) {
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	reply := replyType(f.Target().Addr())
-	idle := cmp.Or(h.IdleTimeout, defaultIdle)
+	idle := positive.Or(h.IdleTimeout, defaultIdle)
 	message := datagram.Get()
 	defer datagram.Put(message)
 	for {

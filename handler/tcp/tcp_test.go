@@ -153,7 +153,7 @@ func testServe(t *testing.T, network string, client, target netip.AddrPort, d *f
 func testServeHandler(t *testing.T, h *Handler, network string, client, target netip.AddrPort, d *fakeDialer) *testEnv {
 	t.Helper()
 	accepted, peer := loopbackPair(t)
-	env := &testEnv{flow: flowtest.NewFlow(network, client, target, accepted), dialer: d, accepted: accepted, client: peer, done: make(chan struct{})}
+	env := &testEnv{flow: flowtest.NewFlow(network, target, client, accepted), dialer: d, accepted: accepted, client: peer, done: make(chan struct{})}
 	d.flow = env.flow
 	h.DialContext = d.DialContext
 	ctx, cancel := context.WithCancel(context.Background())
@@ -672,7 +672,7 @@ func TestNilDialContextDialsWithZeroDialer(t *testing.T) {
 		io.Copy(conn, conn)
 	}()
 	accepted, client := loopbackPair(t)
-	f := flowtest.NewFlow("tcp", testClient, netip.MustParseAddrPort(ln.Addr().String()), accepted)
+	f := flowtest.NewFlow("tcp", netip.MustParseAddrPort(ln.Addr().String()), testClient, accepted)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

@@ -111,12 +111,26 @@ func (t *Tracker) CloseNetwork(network string) (int, error) {
 }
 
 // isIPv6 reports whether addr is an IPv6 one other than an IPv4-mapped one.
+// The addresses of the standard library are read as they are, without the String of each conn.
 func isIPv6(addr net.Addr) bool {
-	if addr == nil {
+	var ip netip.Addr
+	switch a := addr.(type) {
+	case nil:
 		return false
+	case *net.TCPAddr:
+		ip = a.AddrPort().Addr()
+	case *net.UDPAddr:
+		ip = a.AddrPort().Addr()
+	case *net.IPAddr:
+		ip, _ = netip.AddrFromSlice(a.IP)
+	default:
+		ap, err := netip.ParseAddrPort(addr.String())
+		if err != nil {
+			return false
+		}
+		ip = ap.Addr()
 	}
-	ap, err := netip.ParseAddrPort(addr.String())
-	return err == nil && ap.Addr().Unmap().Is6()
+	return ip.Unmap().Is6()
 }
 
 // trackedConn is a tracked conn, which passes all but its Close on to the conn it wraps.

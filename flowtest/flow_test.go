@@ -24,11 +24,11 @@ func testPipeFlow(t *testing.T) (*flowtest.Flow, net.Conn) {
 		a.Close()
 		b.Close()
 	})
-	return flowtest.NewFlow("tcp", testClient, testTarget, a), a
+	return flowtest.NewFlow("tcp", testTarget, testClient, a), a
 }
 
 func TestFlowReportsWhatItWasBuiltWith(t *testing.T) {
-	f := flowtest.NewFlow("udp", testClient, testTarget, nil)
+	f := flowtest.NewFlow("udp", testTarget, testClient, nil)
 	if f.Network() != "udp" || f.Client() != testClient || f.Target() != testTarget {
 		t.Fatalf("Network, Client, Target = %q, %v, %v; want udp, %v, %v", f.Network(), f.Client(), f.Target(), testClient, testTarget)
 	}

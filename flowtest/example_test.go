@@ -21,7 +21,7 @@ func ExampleFlow() {
 		}
 	})
 
-	f := flowtest.NewFlow("udp", netip.MustParseAddrPort("192.168.1.2:40000"), netip.MustParseAddrPort("93.184.216.34:443"), nil)
+	f := flowtest.NewFlow("udp", netip.MustParseAddrPort("93.184.216.34:443"), netip.MustParseAddrPort("192.168.1.2:40000"), nil)
 	h.ServeFlow(context.Background(), f)
 	fmt.Println(f.Accepted(), f.Rejected())
 
@@ -34,7 +34,7 @@ func ExampleFlow() {
 func ExampleSession() {
 	client, target := netip.MustParseAddrPort("192.168.1.2:40000"), netip.MustParseAddrPort("8.8.8.8:53")
 	session := flowtest.NewSession(client, target)
-	f := flowtest.NewFlow("udp", client, target, session)
+	f := flowtest.NewFlow("udp", target, client, session)
 
 	// The handler under test answers each datagram with itself, from the
 	// address it was sent to.

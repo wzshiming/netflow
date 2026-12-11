@@ -10,10 +10,10 @@ import (
 	"time"
 )
 
-// ttChanges is a changeSource whose generation a test bumps by hand, as the hub does on each route event.
+// ttEvents are route events a test sends by hand: nil for an event, an error to end them.
 type ttEvents struct{ c chan error }
 
-func (e *ttEvents) wait() error { return <-e.c }
+func (e *ttEvents) Wait() error { return <-e.c }
 
 func ttHub(t *testing.T) (*hub, *ttEvents) {
 	t.Helper()

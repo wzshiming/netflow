@@ -26,7 +26,7 @@ func Example() {
 
 	// A flow as a capture would hand it over, its conn one end of a pipe.
 	conn, client := net.Pipe()
-	f := flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.168.1.2:40000"), netip.MustParseAddrPort("93.184.216.34:80"), conn)
+	f := flowtest.NewFlow("tcp", netip.MustParseAddrPort("93.184.216.34:80"), netip.MustParseAddrPort("192.168.1.2:40000"), conn)
 	go mux.ServeFlow(context.Background(), f)
 
 	fmt.Fprint(client, "GET /gopher HTTP/1.0\r\n\r\n")

@@ -12,8 +12,9 @@ import (
 
 // routeEvents is a subscription to the OS's route and interface change events.
 type routeEvents interface {
-	// wait blocks until the next event, or a burst of them, arrives; an error ends the subscription for good.
-	wait() error
+	// Wait blocks until the next event, or a burst of them, arrives; an error ends the subscription for good.
+	// The Monitors of internal/netlink and internal/routesock are such subscriptions.
+	Wait() error
 }
 
 // hub shares one subscription to the OS's route events, opened on first use, among Generation and every Watch.
@@ -66,7 +67,7 @@ func (h *hub) start() error {
 
 func (h *hub) run(ev routeEvents) {
 	for {
-		if err := ev.wait(); err != nil {
+		if err := ev.Wait(); err != nil {
 			h.mu.Lock()
 			h.err = fmt.Errorf("defaultroute: watching route changes: %w", err)
 			h.mu.Unlock()
