@@ -1,31 +1,27 @@
-// Package relay assembles what the command of a capture serves its flows with:
-// a [Config] of the handler that relays every flow to its target, mirrors the
+// Package relay assembles the handler a capture serves its flows with: a
+// [Config] of the handler that relays every flow to its target, mirrors the
 // DNS queries, answers ICMP echo for addresses of its own, serves a ready page
-// and logs every flow; the flags that set it; and [Track], which keeps the
-// conns the handler opens to close them when the default interface of their
-// network changes.
+// and logs every flow; and [Config.Track], which keeps the conns the handler
+// opens to close them when the default interface of their network changes.
 //
-// A capture's command opens the capture, takes the dial and listen functions
-// that keep its own conns out of it, and serves:
+// Config is plain data: its zero value is a working relay, and how a program
+// fills it in, from flags, a file or code, is the program's own. A capture
+// takes the dial and listen functions that keep its own conns out of it, and
+// serves:
 //
-//	var cfg relay.Config
-//	cfg.RegisterFlags(flag.CommandLine)
-//	flag.Parse()
+//	cfg := relay.Config{ReadyPort: 80, ReadyAddrs: addrs, ResetOnChange: true}
 //	dial, listen := cfg.Track(ctx, dialer.DialContext, listenConfig.ListenPacket)
 //	serve(ctx, cfg.Handler(dial, listen))
 package relay
 
 import (
 	"context"
-	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	nethttp "net/http"
 	"net/netip"
-	"strconv"
 	"time"
 
 	"github.com/wzshiming/netflow"
@@ -69,69 +65,28 @@ type Config struct {
 	// ReadyAddrs: a client that reaches it is captured, and its flows served.
 	ReadyPort  uint16
 	ReadyAddrs []netip.Addr
+	// ReadyPage serves the requests to the ready page; nil answers / with
+	// "ready" and any other path with 404.
+	ReadyPage nethttp.Handler
 
 	// ResetOnChange makes Track close the conns of a network when its default
 	// interface changes, so that their clients reconnect through the new one.
 	ResetOnChange bool
-}
 
-// RegisterFlags defines on fs the flags of c, with the defaults of a
-// command: -dns, -dns-idle, -dns-cache-size, -dns-stale, -dns-failed-for,
-// -tcp-half-close-idle, -udp-idle, -ready-port, 80, and -reset-on-change,
-// true. With ICMP it defines -icmp-idle as well. The fields the flags leave
-// alone are for the caller to set.
-func (c *Config) RegisterFlags(fs *flag.FlagSet) {
-	fs.Func("dns", "host:port of a DNS server mirrored, over TCP, for every DNS query to port 53, repeatable: a later one is asked when the earlier ones fail (default the server the query is addressed to)", func(v string) error {
-		if err := checkHostPort(v); err != nil {
-			return err
-		}
-		c.DNS = append(c.DNS, v)
-		return nil
-	})
-	fs.DurationVar(&c.DNSIdle, "dns-idle", 0, "how long a DNS flow may idle, and a DNS query wait for its answer (0 means 10s)")
-	fs.IntVar(&c.DNSCacheSize, "dns-cache-size", 0, "most DNS replies kept to answer later queries (0 means 4096, negative disables the cache)")
-	fs.DurationVar(&c.DNSStale, "dns-stale", 0, "how long past its lifetime a kept DNS reply still answers while the server gives no new one (0 means 24h, negative not at all)")
-	fs.DurationVar(&c.DNSFailedFor, "dns-failed-for", 0, "how long a -dns server that failed to answer is asked after the others (0 means 30s, negative not at all)")
-	fs.DurationVar(&c.TCPHalfCloseIdle, "tcp-half-close-idle", 0, "how long a half-closed TCP connection may idle (0 means 60s)")
-	fs.DurationVar(&c.UDPIdle, "udp-idle", 0, "how long a UDP session may idle (0 means 60s)")
-	if c.ICMP {
-		fs.DurationVar(&c.ICMPIdle, "icmp-idle", 0, "how long an ICMP echo session may idle (0 means 30s)")
-	}
-	c.ReadyPort = 80
-	fs.Func("ready-port", "port of the ready page, 0 to serve none (default 80)", func(v string) error {
-		n, err := strconv.ParseUint(v, 10, 16)
-		if err != nil {
-			return fmt.Errorf("%q is not a number from 0 to 65535", v)
-		}
-		c.ReadyPort = uint16(n)
-		return nil
-	})
-	fs.BoolVar(&c.ResetOnChange, "reset-on-change", true, "close the TCP connections and UDP sessions of a family when its default interface changes, so that clients reconnect through the new one at once rather than hang until they time out")
-}
-
-// checkHostPort reports whether v is a host and a port from 1 to 65535.
-func checkHostPort(v string) error {
-	host, port, err := net.SplitHostPort(v)
-	if err != nil {
-		return err
-	}
-	if host == "" {
-		return errors.New("missing host")
-	}
-	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-		return fmt.Errorf("port %q is not a number from 1 to 65535", port)
-	}
-	return nil
+	// Logger logs every flow, what dial and listen fail to open, and each
+	// change of a default interface; nil logs with [log.Default].
+	Logger flowlog.Logger
 }
 
 // Handler returns the handler c describes, relaying every flow through dial
-// and the UDP sessions full cone through listen, and logging every flow with
-// the log package, whichever handler serves it, and what dial and listen fail
-// to open.
+// and the UDP sessions full cone through listen, and logging with c.Logger
+// every flow, whichever handler serves it, and what dial and listen fail to
+// open. A nil dial or listen dials or listens with the zero [net.Dialer] or
+// [net.ListenConfig].
 //
 // A ready page it serves is served for as long as the process runs.
 func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) netflow.Handler {
-	dial, listen = flowlog.DialContext(dial, nil), flowlog.ListenPacket(listen, nil)
+	dial, listen = flowlog.DialContext(dial, c.Logger), flowlog.ListenPacket(listen, c.Logger)
 	m := netflow.NewServeMux()
 	if c.ICMP {
 		m.Handle("icmp", "", &icmp.Handler{ListenConfig: c.ICMPListenConfig, IdleTimeout: c.ICMPIdle})
@@ -149,9 +104,13 @@ func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) 
 		for _, addr := range c.ReadyAddrs {
 			m.Handle("tcp", netip.AddrPortFrom(addr, c.ReadyPort).String(), ready)
 		}
-		go (&nethttp.Server{Handler: nethttp.HandlerFunc(serveReady), ReadHeaderTimeout: 10 * time.Second}).Serve(ready)
+		page := c.ReadyPage
+		if page == nil {
+			page = nethttp.HandlerFunc(serveReady)
+		}
+		go (&nethttp.Server{Handler: page, ReadHeaderTimeout: 10 * time.Second}).Serve(ready)
 	}
-	return flowlog.Handler(m, nil)
+	return flowlog.Handler(m, c.Logger)
 }
 
 // ReadyURLs returns the URLs of the ready page, one for each of ReadyAddrs, none without a ReadyPort.
@@ -184,25 +143,34 @@ func serveReady(w nethttp.ResponseWriter, r *nethttp.Request) {
 }
 
 // Track returns dial and listen keeping the conns they open, and, for as long
-// as ctx lasts, logs each change of a network's default interface and, with
-// ResetOnChange, closes the conns of that network, which the old interface no
-// longer carries.
+// as ctx lasts, logs with c.Logger each change of a network's default
+// interface and, with ResetOnChange, closes the conns of that network, which
+// the old interface no longer carries.
 func (c Config) Track(ctx context.Context, dial netflow.DialFunc, listen netflow.ListenPacketFunc) (netflow.DialFunc, netflow.ListenPacketFunc) {
+	logger := c.logger()
 	relayed := new(tracker.Tracker)
 	changes, err := defaultroute.Watch(ctx)
 	if err != nil {
-		log.Printf("warning: not watching default interface changes: %v", err)
+		logger.Println(fmt.Sprintf("warning: not watching default interface changes: %v", err))
 	} else {
 		go func() {
 			for change := range changes {
 				if !c.ResetOnChange {
-					log.Printf("%s", change)
+					logger.Println(change.String())
 					continue
 				}
 				n, _ := relayed.CloseNetwork(change.Network)
-				log.Printf("%s: closed %d connections and sessions", change, n)
+				logger.Println(fmt.Sprintf("%s: closed %d connections and sessions", change, n))
 			}
 		}()
 	}
 	return relayed.DialContext(dial), relayed.ListenPacket(listen)
+}
+
+// logger returns c.Logger, or [log.Default] if it is nil.
+func (c Config) logger() flowlog.Logger {
+	if c.Logger == nil {
+		return log.Default()
+	}
+	return c.Logger
 }
