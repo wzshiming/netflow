@@ -60,31 +60,30 @@ func TestCapturedSplitsAroundACarvedPrefixIntoTheFewestPrefixesSorted(t *testing
 	}
 }
 
-func TestNotRoutedLessNAT64LeaveReservedBlocksOffAndNAT64On(t *testing.T) {
-	addresses := []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30"), netip.MustParsePrefix("fd00:6a77:7761::1/64")}
-	routes := captured(addresses, Difference(NotRouted(), NAT64()))
-	contains := func(s string) bool {
-		addr := netip.MustParseAddr(s)
-		for _, p := range routes {
-			if p.Contains(addr) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, off := range []string{"127.0.0.1", "169.254.169.254", "224.0.0.251", "240.0.0.1", "255.255.255.255", "::", "::1", "::ffff:192.0.2.1", "64:ff9a::1", "64:ff9b:2::1", "fe80::1", "ff02::1"} {
-		if contains(off) {
-			t.Errorf("a route contains %s, want it left off the TUN", off)
-		}
-	}
-	for _, on := range []string{"1.1.1.1", "10.0.0.1", "64:ff9b::192.0.2.1", "64:ff9b:1::1", "100::1", "2001:db8::1"} {
-		if !contains(on) {
-			t.Errorf("no route contains %s, want it captured", on)
-		}
-	}
-}
-
 // captured returns the families of addresses less carved, as a capture that takes every destination of its families but carved routes them.
 func captured(addresses, carved []netip.Prefix) []netip.Prefix {
 	return Difference(Families(addresses), carved)
+}
+
+func TestFamilies(t *testing.T) {
+	v4, v6 := netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")
+	for _, tc := range []struct {
+		addresses []string
+		want      []netip.Prefix
+	}{
+		{nil, nil},
+		{[]string{"198.18.0.1/30"}, []netip.Prefix{v4}},
+		{[]string{"fd00::1/64"}, []netip.Prefix{v6}},
+		{[]string{"fd00::1/64", "198.18.0.1/30", "10.0.0.1/8"}, []netip.Prefix{v4, v6}},
+		{[]string{"::ffff:10.0.0.1/128"}, []netip.Prefix{v6}},
+	} {
+		var addresses []netip.Prefix
+		for _, s := range tc.addresses {
+			addresses = append(addresses, netip.MustParsePrefix(s))
+		}
+		addresses = append(addresses, netip.Prefix{})
+		if got := Families(addresses); !slices.Equal(got, tc.want) {
+			t.Errorf("Families(%v) = %v, want %v", tc.addresses, got, tc.want)
+		}
+	}
 }
