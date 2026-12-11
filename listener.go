@@ -2,6 +2,7 @@ package netflow
 
 import (
 	"context"
+	"io"
 	"net"
 	"sync"
 )
@@ -15,6 +16,7 @@ var (
 // Mount it on a Mux and serve it, e.g. l := netflow.NewListener(); m.Handle("tcp", ":80", l); go http.Serve(l, h), or srv.ServeTLS(l, "", "") for HTTPS.
 //
 // An accepted conn is the one Flow.Accept returns, its RemoteAddr the flow's client and its LocalAddr the target the client dialled: for tcp a conn with CloseWrite, for udp also a net.PacketConn, for icmp the echo session.
+// A tcp conn that is an io.ReaderFrom, as a *net.TCPConn is, is accepted as one, and as an io.WriterTo: a server then copies into it as into the flow's own conn, net/http sending a file with sendfile(2) on Linux.
 // The flow lasts until its conn is closed, by the server or, as the flow's ctx ends, by the Listener.
 // A flow waits to be accepted for as long as its capture lets it stay unanswered, so one mounted on a Listener nobody serves is rejected as that ends; a flow arriving after Close is rejected at once.
 type Listener struct {
@@ -82,9 +84,12 @@ func (l *Listener) Accept() (net.Conn, error) {
 			waiting.conn <- c
 			_, packet := conn.(net.PacketConn)
 			_, closeWrite := conn.(closeWriter)
+			_, readerFrom := conn.(io.ReaderFrom)
 			switch {
 			case packet:
 				return listenerPacketConn{c}, nil
+			case closeWrite && readerFrom:
+				return listenerCopyConn{listenerCloseWriteConn{c}}, nil
 			case closeWrite:
 				return listenerCloseWriteConn{c}, nil
 			}
@@ -131,6 +136,15 @@ type closeWriter interface{ CloseWrite() error }
 type listenerCloseWriteConn struct{ *listenerConn }
 
 func (c listenerCloseWriteConn) CloseWrite() error { return c.Conn.(closeWriter).CloseWrite() }
+
+// listenerCopyConn also passes on the copies of a tcp flow's conn that is an io.ReaderFrom, which those of a listenerCloseWriteConn, having neither method, would not reach: io.Copy between two sockets then moves the bytes inside the kernel, with sendfile(2) or splice(2) on Linux.
+type listenerCopyConn struct{ listenerCloseWriteConn }
+
+// ReadFrom writes what r reads to the client with the ReadFrom of the conn.
+func (c listenerCopyConn) ReadFrom(r io.Reader) (int64, error) { return io.Copy(c.Conn, r) }
+
+// WriteTo writes what the client sends to w with the WriteTo of the conn, if it has one.
+func (c listenerCopyConn) WriteTo(w io.Writer) (int64, error) { return io.Copy(w, c.Conn) }
 
 // listenerPacketConn passes on the ReadFrom and WriteTo of a udp session's conn.
 type listenerPacketConn struct{ *listenerConn }
