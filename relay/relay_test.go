@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -19,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wzshiming/netflow/flowlog"
 	"github.com/wzshiming/netflow/flowtest"
 )
 
@@ -276,69 +276,44 @@ func TestReadyURLs(t *testing.T) {
 	}
 }
 
-func TestRegisterFlags(t *testing.T) {
-	parse := func(icmp bool, args ...string) (Config, error) {
-		c := Config{ICMP: icmp}
-		fs := flag.NewFlagSet("test", flag.ContinueOnError)
-		fs.SetOutput(io.Discard)
-		c.RegisterFlags(fs)
-		return c, fs.Parse(args)
+func TestHandlerLogsWithItsLogger(t *testing.T) {
+	global := testCaptureLog(t)
+	var logged syncBuffer
+	c := Config{Logger: flowlog.LoggerFunc(func(v ...any) { fmt.Fprintln(&logged, v...) })}
+	conn, peer := net.Pipe()
+	t.Cleanup(func() {
+		conn.Close()
+		peer.Close()
+	})
+	to := netip.MustParseAddrPort("192.0.2.9:443")
+	c.Handler(refusedDial, refusedListen).ServeFlow(t.Context(), flowtest.NewFlow("tcp", testClient, to, conn))
+	want := "198.18.0.1:4000 -> tcp 192.0.2.9:443\n198.18.0.1:4000 -> tcp 192.0.2.9:443: dial tcp 192.0.2.9:443: dial refused\n198.18.0.1:4000 -> tcp 192.0.2.9:443 rejected\n"
+	if got := logged.String(); got != want {
+		t.Errorf("Logger got %q, want the flow's line, its failed dial and its rejection:\n%s", got, want)
 	}
-	c, err := parse(false)
-	if err != nil || c.ReadyPort != 80 || !c.ResetOnChange || c.DNS != nil {
-		t.Fatalf("defaults = %+v, %v; want ReadyPort 80, ResetOnChange and no DNS", c, err)
-	}
-	c, err = parse(true, "-dns=192.0.2.53:53", "-dns=[2001:db8::53]:5353", "-ready-port=0", "-reset-on-change=false", "-udp-idle=5s", "-icmp-idle=2s")
-	if err != nil || !slices.Equal(c.DNS, []string{"192.0.2.53:53", "[2001:db8::53]:5353"}) || c.ReadyPort != 0 || c.ResetOnChange || c.UDPIdle != 5*time.Second || c.ICMPIdle != 2*time.Second {
-		t.Fatalf("parsed %+v, %v", c, err)
-	}
-	for _, value := range []string{"1.1.1.1", "1.1.1.1:", ":53", "1.1.1.1:domain", "1.1.1.1:70000"} {
-		if _, err := parse(false, "-dns="+value); err == nil {
-			t.Errorf("-dns=%s accepted", value)
-		}
-	}
-	for _, value := range []string{"-1", "65536", "x"} {
-		if _, err := parse(false, "-ready-port="+value); err == nil {
-			t.Errorf("-ready-port=%s accepted", value)
-		}
-	}
-	if _, err := parse(false, "-icmp-idle=1s"); err == nil {
-		t.Error("-icmp-idle defined without ICMP")
+	if got := global.String(); got != "" {
+		t.Errorf("the log package got %q with a Logger set, want nothing", got)
 	}
 }
 
-func TestPrefixListDefaultsUntilAFlagSetsIt(t *testing.T) {
-	defaults := []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::/8")}
-	for _, tc := range []struct {
-		name   string
-		values []string
-		want   string
-	}{
-		{"unset keeps the defaults", nil, "127.0.0.0/8,::/8"},
-		{"a value replaces them", []string{"10.0.0.0/8"}, "10.0.0.0/8"},
-		{"default adds them to others", []string{"default", "10.0.0.0/8"}, "127.0.0.0/8,::/8,10.0.0.0/8"},
-		{"a comma-separated list", []string{"10.0.0.0/8, fd00::/8,default"}, "10.0.0.0/8,fd00::/8,127.0.0.0/8,::/8"},
-		{"an address is a prefix of its own", []string{"10.0.0.1,fd00::1"}, "10.0.0.1/32,fd00::1/128"},
-		{"an empty value alone leaves none", []string{""}, ""},
-		{"an empty value adds nothing", []string{"", "10.0.0.0/8"}, "10.0.0.0/8"},
-	} {
-		p := NewPrefixList(defaults)
-		for _, v := range tc.values {
-			if err := p.Set(v); err != nil {
-				t.Fatalf("%s: Set(%q) = %v", tc.name, v, err)
-			}
-		}
-		if got := p.String(); got != tc.want {
-			t.Errorf("%s: after Set %q the list is %q, want %q", tc.name, tc.values, got, tc.want)
-		}
+func TestHandlerServesItsReadyPage(t *testing.T) {
+	testCaptureLog(t)
+	page := nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) { io.WriteString(w, "custom "+r.URL.Path) })
+	h := Config{ReadyPort: 80, ReadyAddrs: []netip.Addr{netip.MustParseAddr("198.18.0.2")}, ReadyPage: page}.Handler(refusedDial, nil)
+	conn, peer := net.Pipe()
+	t.Cleanup(func() {
+		conn.Close()
+		peer.Close()
+	})
+	go h.ServeFlow(t.Context(), flowtest.NewFlow("tcp", testClient, netip.MustParseAddrPort("198.18.0.2:80"), conn))
+	peer.SetDeadline(time.Now().Add(10 * time.Second))
+	go fmt.Fprint(peer, "GET /x HTTP/1.1\r\nHost: 198.18.0.2\r\nConnection: close\r\n\r\n")
+	resp, err := nethttp.ReadResponse(bufio.NewReader(peer), nil)
+	if err != nil {
+		t.Fatalf("GET http://198.18.0.2/x: %v", err)
 	}
-	for _, v := range []string{"10.0.0.0/33", "example.com"} {
-		if err := NewPrefixList(nil).Set(v); err == nil {
-			t.Errorf("Set(%q) = nil, want an error", v)
-		}
-	}
-	var unset *PrefixList
-	if unset.String() != "" {
-		t.Error("String of a nil list is not empty")
+	body, _ := io.ReadAll(resp.Body)
+	if string(body) != "custom /x" {
+		t.Errorf("GET http://198.18.0.2/x = %q, want the ReadyPage's %q", body, "custom /x")
 	}
 }
