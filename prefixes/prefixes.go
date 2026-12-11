@@ -1,7 +1,9 @@
 // Package prefixes implements functions on sets of IP prefixes, such as the
-// destinations a capture takes or leaves alone, and names the blocks a capture
-// commonly leaves alone: [Reserved], [NotRouted] and, within them, [NAT64]. It
-// depends on the standard library alone.
+// destinations a capture takes or leaves alone. It depends on the standard
+// library alone.
+//
+// It names no blocks to leave alone: which ones a capture has to list follows
+// from how it captures, so each capture keeps its own.
 package prefixes
 
 import (
