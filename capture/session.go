@@ -1,0 +1,246 @@
+package capture
+
+import (
+	"iter"
+	"net"
+	"net/netip"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// DefaultQueueLen is how many datagrams a session holds for its handler when
+// its queue length is not set.
+const DefaultQueueLen = 128
+
+// Datagram is a UDP payload or an ICMP message a client sent, and for UDP the
+// destination it sent it to.
+type Datagram struct {
+	Payload []byte
+	Target  netip.AddrPort
+}
+
+// Session is what a UDP or ICMP flow and its conn share: the datagrams queued
+// for the handler, the read deadline, and the end. A conn embeds it for its
+// Close and deadlines, and reads with Next.
+type Session struct {
+	queue        chan Datagram
+	readDeadline deadline
+	closed       chan struct{}
+	closeOnce    sync.Once
+	onClose      func()
+	// active is the tick of clock at the session's last datagram, either way.
+	active atomic.Uint64
+	clock  *atomic.Uint64
+}
+
+// NewSession returns a session of no [Sessions], holding queueLen datagrams,
+// or [DefaultQueueLen] if queueLen is not positive.
+func NewSession(queueLen int) *Session {
+	return newSession(queueLen, new(atomic.Uint64), func() {})
+}
+
+func newSession(queueLen int, clock *atomic.Uint64, onClose func()) *Session {
+	if queueLen <= 0 {
+		queueLen = DefaultQueueLen
+	}
+	return &Session{
+		queue:        make(chan Datagram, queueLen),
+		readDeadline: newDeadline(),
+		closed:       make(chan struct{}),
+		onClose:      onClose,
+		clock:        clock,
+	}
+}
+
+// Touch marks the session as the one of its Sessions most recently active, as
+// a datagram either way does.
+func (s *Session) Touch() { s.active.Store(s.clock.Add(1)) }
+
+// Deliver queues d for the handler, dropping it if the queue is full, and
+// touches the session.
+func (s *Session) Deliver(d Datagram) {
+	s.Touch()
+	select {
+	case s.queue <- d:
+	default:
+	}
+}
+
+// Next returns the next datagram queued; a closed session or a passed read
+// deadline fails it, with [net.ErrClosed] or [os.ErrDeadlineExceeded], even
+// with datagrams queued.
+func (s *Session) Next() (Datagram, error) {
+	select {
+	case <-s.closed:
+		return Datagram{}, net.ErrClosed
+	default:
+	}
+	select {
+	case <-s.readDeadline.wait():
+		return Datagram{}, os.ErrDeadlineExceeded
+	default:
+	}
+	select {
+	case d := <-s.queue:
+		return d, nil
+	case <-s.closed:
+		return Datagram{}, net.ErrClosed
+	case <-s.readDeadline.wait():
+		return Datagram{}, os.ErrDeadlineExceeded
+	}
+}
+
+// Closed reports whether the session was closed.
+func (s *Session) Closed() bool {
+	select {
+	case <-s.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Close ends the session, and removes it from its Sessions: the next datagram
+// of its key starts a new one. It is safe to call more than once.
+func (s *Session) Close() error {
+	s.closeOnce.Do(func() {
+		close(s.closed)
+		s.onClose()
+	})
+	return nil
+}
+
+// SetDeadline sets the read deadline, as writes never block.
+func (s *Session) SetDeadline(t time.Time) error { return s.SetReadDeadline(t) }
+
+// SetReadDeadline sets the deadline of Next.
+func (s *Session) SetReadDeadline(t time.Time) error {
+	s.readDeadline.set(t)
+	return nil
+}
+
+// SetWriteDeadline does nothing, as writes never block.
+func (s *Session) SetWriteDeadline(time.Time) error { return nil }
+
+// Sessions are the live sessions of a capture by key, each with a value of
+// the capture's own. Its zero value holds no limit and is ready to use.
+type Sessions[K comparable, V any] struct {
+	// Max is how many sessions may be live at once; starting one more ends
+	// the session whose last datagram, either way, is the oldest. Max not
+	// positive is no limit.
+	Max int
+	// QueueLen is how many datagrams a session holds for its handler; not
+	// positive is DefaultQueueLen.
+	QueueLen int
+
+	mu      sync.Mutex
+	stopped bool
+	live    map[K]*entry[V]
+	// clock orders the sessions by their last datagram.
+	clock atomic.Uint64
+}
+
+type entry[V any] struct {
+	session *Session
+	value   V
+}
+
+// Session returns the live session of key and its value, first starting one
+// if none is live: start is called with it, while no session of t starts or
+// ends, and returns its value. It may start the flow of the session, but not
+// close a session of t.
+//
+// evicted reports that a session was ended to stay within Max, the one idle
+// the longest; its handler finds its conn closed. ok is false once t is
+// stopped, without a session.
+func (t *Sessions[K, V]) Session(key K, start func(*Session) V) (s *Session, v V, evicted, ok bool) {
+	var idlest *Session
+	t.mu.Lock()
+	e, found := t.live[key]
+	if !found {
+		if t.stopped {
+			t.mu.Unlock()
+			return nil, v, false, false
+		}
+		if t.live == nil {
+			t.live = map[K]*entry[V]{}
+		}
+		// Finding the idlest looks at every session, which only a key beyond the limit pays for.
+		if t.Max > 0 && len(t.live) >= t.Max {
+			var idlestKey K
+			for k, e := range t.live {
+				if idlest == nil || e.session.active.Load() < idlest.active.Load() {
+					idlestKey, idlest = k, e.session
+				}
+			}
+			delete(t.live, idlestKey)
+		}
+		e = &entry[V]{}
+		e.session = newSession(t.QueueLen, &t.clock, func() { t.remove(key, e) })
+		e.value = start(e.session)
+		t.live[key] = e
+	}
+	t.mu.Unlock()
+	if idlest != nil {
+		idlest.Close()
+	}
+	return e.session, e.value, idlest != nil, true
+}
+
+// remove drops e, if it is still the session of key.
+func (t *Sessions[K, V]) remove(key K, e *entry[V]) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.live[key] == e {
+		delete(t.live, key)
+	}
+}
+
+// Len returns how many sessions are live.
+func (t *Sessions[K, V]) Len() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.live)
+}
+
+// All returns the live sessions and their values, as they were when it was
+// called.
+func (t *Sessions[K, V]) All() iter.Seq2[*Session, V] {
+	t.mu.Lock()
+	live := make([]*entry[V], 0, len(t.live))
+	for _, e := range t.live {
+		live = append(live, e)
+	}
+	t.mu.Unlock()
+	return func(yield func(*Session, V) bool) {
+		for _, e := range live {
+			if !yield(e.session, e.value) {
+				return
+			}
+		}
+	}
+}
+
+// Stop closes the live sessions and refuses new ones; [Sessions.Session]
+// reports !ok from then on. Reset readies t for new sessions again.
+func (t *Sessions[K, V]) Stop() {
+	t.mu.Lock()
+	t.stopped = true
+	live := make([]*Session, 0, len(t.live))
+	for _, e := range t.live {
+		live = append(live, e.session)
+	}
+	t.mu.Unlock()
+	for _, s := range live {
+		s.Close()
+	}
+}
+
+// Reset readies stopped sessions to start new ones.
+func (t *Sessions[K, V]) Reset() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.stopped = false
+}
