@@ -1,14 +1,13 @@
 // Package capture provides what a capture builds the flows it takes with: a
 // [Flow] that keeps the answer of its handler, [Serve] that runs a handler on
-// one, and the [Sessions] that carry the datagrams of the UDP and ICMP flows.
+// one, the [Sessions] that carry the datagrams of the UDP and ICMP flows, and
+// the [PacketConn] a UDP session is served as.
 //
 // A capture supplies what is particular to it: how a connection is accepted
-// or refused, and how a datagram is read and answered. What a handler sees of
+// or refused, and how a datagram is read and carried back to its client. What a handler sees of
 // a flow, that it is answered once, that it is rejected once left unanswered
 // for too long, and that it ends with its handler, is the same for every
 // capture, and it is what this package keeps.
-//
-// The package depends on the standard library alone.
 package capture
 
 import (
