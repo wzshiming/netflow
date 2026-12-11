@@ -21,6 +21,7 @@ import (
 // The replies are kept in a cache all flows share, and a query a kept reply answers is answered from it at once: within the lifetime the TTLs of the reply give it without asking upstream, and for Stale after with TTLs of 0, the upstream then being asked for a new reply once the client has its answer, so that a mirror whose upstream is down goes on answering what it has.
 // A query no kept reply answers goes upstream, once for the clients asking the same at once, is sent once more on a new conn if a failed one left it unanswered, and is answered with SERVFAIL if the upstream does not answer.
 // A reply too long for the client's UDP payload size, 512 bytes unless its OPT record tells more, is sent truncated, for the client to ask again over TCP.
+// Over UDP a query is read up to 4096 bytes, far more than one question and its OPT record take: a longer one is cut there and so, not parsing, refused; over TCP it is read whole.
 // Any other request is refused without asking upstream: a zone transfer, which takes more than one reply, with REFUSED, another opcode with NOTIMP, and a query of not exactly one question, or that does not parse, with FORMERR.
 type Handler struct {
 	Dialer netflow.Dialer
@@ -176,9 +177,12 @@ func (s *session) watch(d time.Duration) (stop func() bool) {
 	return stop
 }
 
-// serveUDP answers each datagram of the session from the server it was sent to.
+// maxUDPQuery is the most bytes read of a query over UDP: a session, which a client that takes a new port per query leaves behind with each, holds a buffer of them for as long as it lasts.
+const maxUDPQuery = 4096
+
+// serveUDP answers each datagram of the session, of which it reads up to maxUDPQuery bytes, from the server it was sent to.
 func (s *session) serveUDP(ctx context.Context, pc net.PacketConn) {
-	buf := make([]byte, 65535)
+	buf := make([]byte, maxUDPQuery)
 	for {
 		n, addr, err := pc.ReadFrom(buf)
 		if err != nil {

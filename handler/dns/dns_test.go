@@ -542,6 +542,24 @@ func TestAnswersNoMessageThatIsNoRequest(t *testing.T) {
 	}
 }
 
+func TestReadsUDPQueryUpTo4096BytesAndAnyOverTCP(t *testing.T) {
+	// padded returns a DNS query of size bytes, which the padding option of its OPT record brings it to.
+	padded := func(size int) []byte {
+		pad := func(n int) []byte {
+			return testAsk(t, "example.com.", func(m *dnsmessage.Message) {
+				m.Additionals = []dnsmessage.Resource{testOPT(1232, 0, dnsmessage.Option{Code: 12, Data: make([]byte, n)})}
+			}).query
+		}
+		return pad(size - len(pad(0)))
+	}
+	h := testMirror(&fakeUpstream{}, 0)
+	udp := testServeUDP(t, h, testClient)
+	testExpectAnswered(t, udp.ask(t, padded(maxUDPQuery), testServer), 0x1234, "example.com.", 1)
+	testExpectFailed(t, udp.ask(t, padded(maxUDPQuery+1), testServer), 0x1234, "example.com.", dnsmessage.RCodeFormatError)
+	tcp := testServeTCP(t, h, testServer)
+	testExpectAnswered(t, tcp.ask(t, padded(maxUDPQuery+1)), 0x1234, "example.com.", 1)
+}
+
 func TestRefusesOtherRequestsWithoutAskingUpstream(t *testing.T) {
 	up := &fakeUpstream{}
 	s := testServeUDP(t, testMirror(up, 0), testClient)
@@ -851,5 +869,36 @@ func TestUpstreamsShareOneCache(t *testing.T) {
 	testExpectAnswered(t, testServeTCP(t, h, testOther).ask(t, asking.query), 0x1234, "example.com.", 1)
 	if asked := up.queries(); len(asked) != 1 {
 		t.Errorf("the upstreams got %d queries, want 1", len(asked))
+	}
+}
+
+// BenchmarkServeUDPQuery serves a UDP session of one query the cache answers from its start to its end, as each query of a client that takes a new port for it is.
+func BenchmarkServeUDPQuery(b *testing.B) {
+	h := &Handler{Dialer: &fakeUpstream{}}
+	l := netflow.NewListener()
+	go h.Serve(l)
+	defer l.Close()
+	ask := func(port uint16) {
+		client := netip.AddrPortFrom(testClient.Addr(), port)
+		session := flowtest.NewSession(client, testServer)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			l.ServeFlow(ctx, flowtest.NewFlow("udp", client, testServer, session))
+		}()
+		session.Send([]byte(testQuery), testServer)
+		if _, _, ok := session.NextReply(testWait); !ok {
+			b.Fatalf("no reply within %v", testWait)
+		}
+		cancel()
+		<-done
+	}
+	// The first query has the upstream asked, and its reply kept.
+	ask(1024)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		ask(uint16(1025 + i%60000))
 	}
 }
