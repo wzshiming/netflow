@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -159,7 +161,7 @@ func TestHandlerRelaysEchoRequestsAndTheirReplies(t *testing.T) {
 			datagram bool
 		}{{"raw", false}, {"datagram", true}} {
 			t.Run(fam.name+"/"+kind.name, func(t *testing.T) {
-				env := testServe(t, &Handler{}, "icmp", fam.client, fam.target, kind.datagram, false)
+				env := testServe(t, seededHandler(0), "icmp", fam.client, fam.target, kind.datagram, false)
 				sent := env.request(t, echo(fam.request, 7, "payload"))
 				if ipv6 := <-env.opened; ipv6 != fam.target.Is6() {
 					t.Fatalf("handler opened an IPv6 socket = %v for target %v", ipv6, fam.target)
@@ -217,8 +219,16 @@ func TestHandlerTakesEveryReplyOfAKernelIdentSocket(t *testing.T) {
 	}
 }
 
+// seededHandler returns a Handler whose first session sends under identifier start+1, so that no test sees it pick the client's 0x1234 by chance.
+func seededHandler(start uint32) *Handler {
+	h := &Handler{}
+	h.seeded.Do(func() { h.idents.Store(start) })
+	return h
+}
+
 func TestHandlerGivesEachSessionItsOwnIdentifier(t *testing.T) {
-	fam, h := icmpFamilies[0], &Handler{}
+	// Starting just below the top, the identifiers wrap around.
+	fam, h := icmpFamilies[0], seededHandler(0xfffe)
 	seen := make(map[uint16]bool)
 	for range 3 {
 		// Each env replaces h.open, so the sessions are served one after another.
@@ -231,6 +241,22 @@ func TestHandlerGivesEachSessionItsOwnIdentifier(t *testing.T) {
 			t.Fatalf("two sessions sent their echo requests under identifier %d, want each its own", ident)
 		}
 		seen[ident] = true
+	}
+}
+
+func TestHandlersStartTheirIdentifiersApart(t *testing.T) {
+	// Each Handler stands for one process: those that start under the same identifier take each other's replies on a raw socket.
+	fam := icmpFamilies[0]
+	first := make(map[uint16]bool)
+	for range 8 {
+		env := testServe(t, &Handler{}, "icmp", fam.client, fam.target, false, false)
+		sent := env.request(t, echo(fam.request, 1, "x"))
+		env.cancel()
+		env.returned(t, testWait)
+		first[binary.BigEndian.Uint16(sent.message[4:])] = true
+	}
+	if len(first) == 1 {
+		t.Fatalf("8 Handlers all sent their first session's echo requests under identifier %d, want each to start at random", slices.Collect(maps.Keys(first))[0])
 	}
 }
 

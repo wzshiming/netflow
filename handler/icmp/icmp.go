@@ -15,6 +15,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"runtime"
@@ -55,7 +56,9 @@ type Handler struct {
 	IdleTimeout time.Duration
 
 	// idents numbers the sessions, each sending its echo requests under its number where the kernel does not pick one.
+	// The numbers start where seeded puts them, at random, so that the sessions of another Handler, or another process, on the same socket kind are unlikely to share them and take each other's replies.
 	idents atomic.Uint32
+	seeded sync.Once
 	// open replaces openSocket in tests.
 	open func(ctx context.Context, ipv6 bool) (*socket, error)
 }
@@ -169,7 +172,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	defer stop()
 	touch, stopIdle := idle.After(positive.Or(h.IdleTimeout, defaultIdle), end)
 	defer stopIdle()
-	ident := uint16(h.idents.Add(1))
+	ident := h.nextIdent()
 
 	var replies sync.WaitGroup
 	defer replies.Wait()
@@ -218,6 +221,12 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		}
 		sock.WriteTo(message[:n], to)
 	}
+}
+
+// nextIdent returns the identifier of a new session: the one after the last, the first a random one.
+func (h *Handler) nextIdent() uint16 {
+	h.seeded.Do(func() { h.idents.Store(rand.Uint32()) })
+	return uint16(h.idents.Add(1))
 }
 
 // checksum returns the Internet checksum of b, of RFC 1071: the complement of the ones' complement sum of its 16-bit words, an odd last byte padded with a zero.
