@@ -37,6 +37,8 @@
 // Package flowlog logs flows, package tracker keeps the conns dialled for
 // them, and package flowtest provides doubles of flows to test a handler with.
 // Package capture provides what a capture builds the flows it takes with.
+// Package relay assembles the handler, and its flags, the command of a
+// capture serves its flows with.
 //
 // The package depends on the standard library alone, so a handler needs no
 // network stack to be written or tested.
