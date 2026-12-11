@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/datagram"
 	"github.com/wzshiming/netflow/internal/idle"
 )
 
@@ -158,9 +159,10 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	replies.Go(func() {
 		defer end()
 		reply := replyType(target)
-		message := make([]byte, 65535)
+		message := datagram.Get()
+		defer datagram.Put(message)
 		for {
-			n, from, err := sock.ReadFrom(message)
+			n, from, err := sock.ReadFrom(message[:])
 			if err != nil {
 				return
 			}
@@ -179,9 +181,10 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	})
 
 	to := sock.addr(target)
-	message := make([]byte, 65535)
+	message := datagram.Get()
+	defer datagram.Put(message)
 	for {
-		n, err := conn.Read(message)
+		n, err := conn.Read(message[:])
 		if err != nil {
 			return
 		}

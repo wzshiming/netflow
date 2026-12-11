@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/datagram"
 )
 
 var _ netflow.Handler = Echo{}
@@ -31,10 +32,11 @@ func (h Echo) ServeFlow(ctx context.Context, f netflow.Flow) {
 	defer stop()
 	reply := replyType(f.Target().Addr())
 	idle := cmp.Or(h.Idle, defaultIdle)
-	message := make([]byte, 65535)
+	message := datagram.Get()
+	defer datagram.Put(message)
 	for {
 		conn.SetReadDeadline(time.Now().Add(idle))
-		n, err := conn.Read(message)
+		n, err := conn.Read(message[:])
 		if err != nil {
 			return
 		}
