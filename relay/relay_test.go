@@ -276,6 +276,69 @@ func TestReadyURLs(t *testing.T) {
 	}
 }
 
+// testRepeated are addresses as a configuration may give them: one address twice, once IPv4-mapped, and two that no pattern can name.
+var testRepeated = []netip.Addr{
+	netip.MustParseAddr("198.18.0.1"),
+	netip.MustParseAddr("::ffff:198.18.0.1"),
+	{},
+	netip.MustParseAddr("fe80::1%eth0"),
+	netip.MustParseAddr("198.18.0.1"),
+}
+
+func TestHandlerTakesEachAddressOnce(t *testing.T) {
+	testCaptureLog(t)
+	var logged syncBuffer
+	c := Config{Echo: testRepeated, ReadyPort: 80, ReadyAddrs: testRepeated, Logger: flowlog.LoggerFunc(func(v ...any) { fmt.Fprintln(&logged, v...) })}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("Handler of addresses given twice, IPv4-mapped, invalid and with a zone panicked: %v", r)
+		}
+	}()
+	h := c.Handler(refusedDial, refusedListen)
+	want := `warning: not answering ICMP echo at "invalid IP": not an address without a zone
+warning: not answering ICMP echo at "fe80::1%eth0": not an address without a zone
+warning: not serving the ready page at "invalid IP": not an address without a zone
+warning: not serving the ready page at "fe80::1%eth0": not an address without a zone
+`
+	if got := logged.String(); got != want {
+		t.Errorf("Handler logged %q, want a warning for each address it skipped:\n%s", got, want)
+	}
+
+	// The address given three ways still answers its echo.
+	conn, peer := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeFlow(t.Context(), flowtest.NewFlow("icmp", netip.MustParseAddrPort("198.18.0.1:0"), netip.MustParseAddrPort("198.18.0.2:7"), conn))
+	}()
+	// Closing the client's end ends the flow, which is over, and logs nothing, once the test is.
+	defer func() {
+		peer.Close()
+		<-done
+	}()
+	peer.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := peer.Write([]byte{8, 0, 0, 0, 0, 7, 0, 1, 'x'}); err != nil {
+		t.Fatalf("echo request to an Echo address given three ways: %v", err)
+	}
+	reply := make([]byte, 64)
+	n, err := peer.Read(reply)
+	if want := []byte{0, 0, 0, 0, 0, 7, 0, 1, 'x'}; err != nil || !bytes.Equal(reply[:n], want) {
+		t.Fatalf("echo request to an Echo address given three ways got % x, %v, want the echo reply % x", reply[:n], err, want)
+	}
+
+	if got, want := c.ReadyURLs(), []string{"http://198.18.0.1/"}; !slices.Equal(got, want) {
+		t.Errorf("ReadyURLs = %q, want %q, the page's one address once", got, want)
+	}
+}
+
+func TestHandlerWithoutReadyPortIgnoresReadyAddrs(t *testing.T) {
+	var logged syncBuffer
+	Config{ReadyAddrs: testRepeated, Logger: flowlog.LoggerFunc(func(v ...any) { fmt.Fprintln(&logged, v...) })}.Handler(refusedDial, refusedListen)
+	if got := logged.String(); got != "" {
+		t.Errorf("Handler without a ReadyPort logged %q, want nothing about ReadyAddrs it does not serve", got)
+	}
+}
+
 func TestHandlerLogsWithItsLogger(t *testing.T) {
 	global := testCaptureLog(t)
 	var logged syncBuffer
