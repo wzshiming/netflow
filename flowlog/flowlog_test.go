@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -183,6 +184,59 @@ func TestHandlerLogsEachFurtherTargetOfAUDPSessionOnce(t *testing.T) {
 	}
 }
 
+// testReadTargets serves a UDP session of testClient, whose flow's target is first, with a handler that reads the datagrams the client sends to targets, and returns what was logged but the flow's own lines.
+func testReadTargets(t *testing.T, first netip.AddrPort, targets []netip.AddrPort) string {
+	t.Helper()
+	captured, logger := testLogger()
+	session := flowtest.NewSession(testClient, first)
+	for _, target := range targets {
+		session.Send([]byte("datagram"), target)
+	}
+	var logged string
+	Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
+		c, err := f.Accept()
+		if err != nil {
+			t.Errorf("Accept: %v", err)
+			return
+		}
+		started := len(captured.String())
+		buf := make([]byte, 64)
+		for range targets {
+			if _, _, err := c.(net.PacketConn).ReadFrom(buf); err != nil {
+				t.Errorf("ReadFrom: %v", err)
+			}
+		}
+		logged = captured.String()[started:]
+	}), logger).ServeFlow(t.Context(), flowtest.NewFlow("udp", testClient, first, session))
+	return logged
+}
+
+func TestHandlerTakesAnIPv4MappedTargetOfAUDPSessionForItsIPv4One(t *testing.T) {
+	plain, mapped := netip.MustParseAddrPort("192.0.2.9:5000"), netip.MustParseAddrPort("[::ffff:192.0.2.9]:5000")
+	for _, first := range []netip.AddrPort{plain, mapped} {
+		if logged := testReadTargets(t, first, []netip.AddrPort{plain, mapped}); logged != "" {
+			t.Errorf("a session to %v whose client sends to %v and %v logged %q, want no further target", first, plain, mapped, logged)
+		}
+	}
+}
+
+func TestHandlerForgetsTheTargetsOfAUDPSessionBeyondMaxSeen(t *testing.T) {
+	first := netip.MustParseAddrPort("192.0.2.9:5000")
+	// The flow's own target and maxSeen-1 more are remembered; one more has them forgotten, and the first logged at its next datagram.
+	var targets []netip.AddrPort
+	for i := range maxSeen {
+		targets = append(targets, netip.AddrPortFrom(netip.MustParseAddr("198.51.100.1"), uint16(1+i)))
+	}
+	targets = append(targets, first, first)
+	want := ""
+	for _, target := range targets[:maxSeen+1] {
+		want += testClient.String() + " -> udp " + target.String() + "\n"
+	}
+	if logged := testReadTargets(t, first, targets); logged != want {
+		t.Errorf("a session to %d further targets and then twice to its first logged %d lines, want the %d of each target and one of the first", maxSeen, strings.Count(logged, "\n"), maxSeen+1)
+	}
+}
+
 func TestDialerLogsAFailedDial(t *testing.T) {
 	captured, logger := testLogger()
 	refused := errors.New("dial refused")
@@ -256,4 +310,33 @@ func tcpPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
 		p.Close()
 	})
 	return c.(*net.TCPConn), p.(*net.TCPConn)
+}
+
+// benchSession is the conn of a UDP session whose client sends the same datagram to the same target for ever.
+type benchSession struct {
+	net.Conn
+	target *net.UDPAddr
+}
+
+func (s benchSession) ReadFrom(b []byte) (int, net.Addr, error)  { return 64, s.target, nil }
+func (s benchSession) WriteTo(b []byte, _ net.Addr) (int, error) { return len(b), nil }
+
+// BenchmarkLogPacketConnReadFrom reads the datagrams of a UDP session being logged, all to the target of its first.
+func BenchmarkLogPacketConnReadFrom(b *testing.B) {
+	target := netip.MustParseAddrPort("192.0.2.9:5000")
+	served := flowtest.NewFlow("udp", testClient, target, benchSession{target: net.UDPAddrFromAddrPort(target)})
+	Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
+		c, err := f.Accept()
+		if err != nil {
+			b.Fatal(err)
+		}
+		pc := c.(net.PacketConn)
+		buf := make([]byte, 64)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			pc.ReadFrom(buf)
+		}
+		b.StopTimer()
+	}), log.New(io.Discard, "", 0)).ServeFlow(b.Context(), served)
 }

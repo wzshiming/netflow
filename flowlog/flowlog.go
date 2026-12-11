@@ -71,6 +71,7 @@ func (d *Dialer) ListenPacket(ctx context.Context, network, address string) (net
 }
 
 // Handler returns a handler that serves each flow with next and logs it with logger, nil being log.Default(): as it starts, each further target a UDP session sends to, and as it ends, either rejected or with the bytes it carried each way and how long it lasted.
+// A further target is logged once for as long as its session remembers it, which it does of the 1024 it sent to last at least; an IPv4-mapped target is its IPv4 one.
 func Handler(next netflow.Handler, logger Logger) netflow.Handler {
 	logger = printer(logger)
 	return netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
@@ -110,7 +111,7 @@ func (f *logFlow) Accept() (net.Conn, error) {
 	f.conn = lc
 	f.mu.Unlock()
 	if pc, ok := conn.(net.PacketConn); ok {
-		return &logPacketConn{logConn: lc, pc: pc, logger: f.logger, client: f.Client(), seen: map[string]bool{f.Target().String(): true}}, nil
+		return &logPacketConn{logConn: lc, pc: pc, logger: f.logger, client: f.Client(), seen: map[netip.AddrPort]struct{}{unmapped(f.Target()): {}}}, nil
 	}
 	return lc, nil
 }
@@ -171,6 +172,9 @@ func (c *logConn) WriteTo(w io.Writer) (int64, error) {
 // RelayConn is the conn the logConn passes its reads, writes, deadlines and copies on to: a relay that knows it, as package handler/tcp does, may interrupt a copy of the logConn with a deadline where it may interrupt one of the conn.
 func (c *logConn) RelayConn() net.Conn { return c.Conn }
 
+// maxSeen is how many targets a logPacketConn remembers having logged.
+const maxSeen = 1024
+
 // logPacketConn is the conn of a UDP session, which also logs each target its client first sends to after the flow's own.
 type logPacketConn struct {
 	*logConn
@@ -178,17 +182,41 @@ type logPacketConn struct {
 	logger Logger
 	client netip.AddrPort
 	mu     sync.Mutex
-	seen   map[string]bool
+	// seen holds the targets logged, an IPv4-mapped one as IPv4, and no more than maxSeen: one more has them all forgotten, so that a session sending to targets without end holds no more, and each is then logged anew at its next datagram.
+	seen map[netip.AddrPort]struct{}
+}
+
+// unmapped returns ap with an IPv4-mapped address as IPv4.
+func unmapped(ap netip.AddrPort) netip.AddrPort {
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+}
+
+// targetOf returns the target that addr, which the ReadFrom of a session returned, names; ok is false if it names none.
+func targetOf(addr net.Addr) (target netip.AddrPort, ok bool) {
+	switch addr := addr.(type) {
+	case nil:
+		return netip.AddrPort{}, false
+	case *net.UDPAddr:
+		// Without the String of addr, which every datagram would otherwise pay for.
+		target = addr.AddrPort()
+	default:
+		target, _ = netip.ParseAddrPort(addr.String())
+	}
+	return unmapped(target), target.IsValid()
 }
 
 func (c *logPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	n, addr, err := c.pc.ReadFrom(b)
 	c.written.Add(int64(n))
-	if err == nil && addr != nil {
-		target := addr.String()
+	if target, ok := targetOf(addr); err == nil && ok {
 		c.mu.Lock()
-		seen := c.seen[target]
-		c.seen[target] = true
+		_, seen := c.seen[target]
+		if !seen {
+			if len(c.seen) >= maxSeen {
+				clear(c.seen)
+			}
+			c.seen[target] = struct{}{}
+		}
 		c.mu.Unlock()
 		if !seen {
 			c.logger.Printf("%s -> udp %s", c.client, target)
