@@ -29,10 +29,10 @@
 //	go http.Serve(l, nil)
 //
 // The handlers that relay flows to their targets are in the packages
-// handler/tcp, handler/udp and handler/icmp, and that of handler/dns answers
-// DNS queries. Package flowlog logs flows, package tracker keeps the conns
-// dialled for them, and package flowtest provides doubles of flows to test a
-// handler with.
+// handler/tcp, handler/udp and handler/icmp; that of handler/dns answers DNS
+// queries, and that of handler/http serves flows with a handler of net/http.
+// Package flowlog logs flows, package tracker keeps the conns dialled for
+// them, and package flowtest provides doubles of flows to test a handler with.
 //
 // The package depends on the standard library alone, so a handler needs no
 // network stack to be written or tested.
