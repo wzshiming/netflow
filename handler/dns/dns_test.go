@@ -17,7 +17,7 @@ import (
 	"github.com/wzshiming/netflow/flowtest"
 )
 
-// testIdleBound is how long a 200ms Handler.Idle may take to end a flow or give a query up; the 10s default exceeds it.
+// testIdleBound is how long a 200ms Handler.IdleTimeout may take to end a flow or give a query up; the 10s default exceeds it.
 const testIdleBound = 5 * time.Second
 
 // testWait bounds every other wait.
@@ -42,7 +42,7 @@ type dialRecord struct {
 	client           string
 }
 
-// fakeUpstream is a Dialer whose conns lead to a DNS server over TCP: it answers each query with what answer makes of it, by default records A records of 60 s for its question.
+// fakeUpstream dials conns that lead to a DNS server over TCP: it answers each query with what answer makes of it, by default records A records of 60 s for its question.
 type fakeUpstream struct {
 	// dialErr fails every dial.
 	dialErr error
@@ -171,7 +171,7 @@ func testEventually(t *testing.T, what string, ok func() bool) {
 
 // testMirror returns a Handler of idle that mirrors u.
 func testMirror(u *fakeUpstream, idle time.Duration) *Handler {
-	return &Handler{Dialer: u, Idle: idle}
+	return &Handler{DialContext: u.DialContext, IdleTimeout: idle}
 }
 
 // testFlow is a flow being served.
@@ -181,17 +181,14 @@ type testFlow struct {
 	done   chan struct{}
 }
 
-// testStart serves f with h through a netflow.Listener until the test ends.
+// testStart serves f with h until the test ends.
 func testStart(t *testing.T, h *Handler, f *flowtest.Flow) *testFlow {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	tf := &testFlow{flow: f, cancel: cancel, done: make(chan struct{})}
-	l := netflow.NewListener()
-	go h.Serve(l)
-	t.Cleanup(func() { l.Close() })
 	go func() {
 		defer close(tf.done)
-		l.ServeFlow(ctx, f)
+		h.ServeFlow(ctx, f)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -253,17 +250,8 @@ func testServeTCP(t *testing.T, h *Handler, server netip.AddrPort) *testTCP {
 	t.Helper()
 	client, served := net.Pipe()
 	t.Cleanup(func() { client.Close() })
-	return &testTCP{testStart(t, h, flowtest.NewFlow("tcp", testClient, server, addressedConn{served, server})), client}
+	return &testTCP{testStart(t, h, flowtest.NewFlow("tcp", testClient, server, served)), client}
 }
-
-// addressedConn is a conn whose LocalAddr is the server its client dialled and RemoteAddr testClient, as those of a TCP flow are.
-type addressedConn struct {
-	net.Conn
-	server netip.AddrPort
-}
-
-func (c addressedConn) LocalAddr() net.Addr  { return net.TCPAddrFromAddrPort(c.server) }
-func (c addressedConn) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(testClient) }
 
 // ask sends query, length-framed, and returns the next reply.
 func (c *testTCP) ask(t *testing.T, query []byte) dnsmessage.Message {
@@ -482,7 +470,7 @@ func TestAnswersSERVFAILWhenUpstreamStaysSilentForIdle(t *testing.T) {
 	start := time.Now()
 	testExpectFailed(t, s.ask(t, testAsk(t, "example.com.").query, testServer), 0x1234, "example.com.", dnsmessage.RCodeServerFailure)
 	if took := time.Since(start); took > testIdleBound {
-		t.Errorf("SERVFAIL came after %v, want within %v of an Idle of 200ms", took, testIdleBound)
+		t.Errorf("SERVFAIL came after %v, want within %v of an IdleTimeout of 200ms", took, testIdleBound)
 	}
 }
 
@@ -646,7 +634,7 @@ func TestGoesOnAnsweringStaleReplyWhileUpstreamIsDown(t *testing.T) {
 		testExpectAnswered(t, reply, uint16(i), "example.com.", 1)
 		testExpectTTL(t, reply, 0)
 		if took := time.Since(start); took > time.Second {
-			t.Errorf("the stale reply came after %v, want it before the upstream is given up, after an Idle of 2s", took)
+			t.Errorf("the stale reply came after %v, want it before the upstream is given up, after an IdleTimeout of 2s", took)
 		}
 	}
 	// Only the first of them was due to ask: the next is refreshRetry later.
@@ -667,7 +655,7 @@ func TestGoesOnAnsweringStaleReplyWhileUpstreamIsDown(t *testing.T) {
 
 func TestAnswersNoReplyStaleForLongerThanStale(t *testing.T) {
 	h, up, clock, _ := testVersions(0)
-	h.Stale = time.Hour
+	h.MaxStale = time.Hour
 	s := testServeUDP(t, h, testClient)
 	asking := testAsk(t, "example.com.")
 	testExpectAnswered(t, s.ask(t, asking.query, testServer), 0x1234, "example.com.", 1)
@@ -680,7 +668,7 @@ func TestAnswersNoReplyStaleForLongerThanStale(t *testing.T) {
 
 func TestNegativeStaleAnswersNoStaleReply(t *testing.T) {
 	h, _, clock, silent := testVersions(200 * time.Millisecond)
-	h.Stale = -1
+	h.MaxStale = -1
 	s := testServeUDP(t, h, testClient)
 	asking := testAsk(t, "example.com.")
 	testExpectAnswered(t, s.ask(t, asking.query, testServer), 0x1234, "example.com.", 1)
@@ -718,7 +706,7 @@ func TestUDPSessionEndsAfterIdleAndClosesUpstreamConn(t *testing.T) {
 	up := &fakeUpstream{}
 	s := testServeUDP(t, testMirror(up, 200*time.Millisecond), testClient)
 	testExpectAnswered(t, s.ask(t, testAsk(t, "example.com.").query, testServer), 0x1234, "example.com.", 1)
-	s.waitDone(t, testIdleBound, "its last datagram, with an Idle of 200ms")
+	s.waitDone(t, testIdleBound, "its last datagram, with an IdleTimeout of 200ms")
 	if !s.session.Closed() {
 		t.Error("the session is not closed")
 	}
@@ -732,12 +720,12 @@ func TestUDPSessionEndsAfterIdleAndClosesUpstreamConn(t *testing.T) {
 func TestTCPConnEndsAfterIdle(t *testing.T) {
 	c := testServeTCP(t, testMirror(&fakeUpstream{}, 200*time.Millisecond), testServer)
 	testExpectAnswered(t, c.ask(t, testAsk(t, "example.com.").query), 0x1234, "example.com.", 1)
-	c.waitDone(t, testIdleBound, "its last message, with an Idle of 200ms")
+	c.waitDone(t, testIdleBound, "its last message, with an IdleTimeout of 200ms")
 }
 
 func TestUpstreamConnOutlastsFlowWhileAnotherIsServed(t *testing.T) {
 	up := &fakeUpstream{}
-	h := &Handler{Dialer: up}
+	h := &Handler{DialContext: up.DialContext}
 	held := testServeTCP(t, h, testServer)
 	testExpectAnswered(t, held.ask(t, testAsk(t, "a.example.com.").query), 0x1234, "a.example.com.", 1)
 	brief := testServeTCP(t, h, testServer)
@@ -836,7 +824,7 @@ func TestAsksNextUpstreamWhenOneStaysSilentForItsShareOfIdle(t *testing.T) {
 	start := time.Now()
 	testExpectAnswered(t, s.ask(t, testAsk(t, "example.com.").query, testServer), 0x1234, "example.com.", 1)
 	if took := time.Since(start); took < 150*time.Millisecond {
-		t.Errorf("the reply came after %v, want the first upstream given half the Idle of 400ms", took)
+		t.Errorf("the reply came after %v, want the first upstream given half the IdleTimeout of 400ms", took)
 	}
 }
 
@@ -874,10 +862,7 @@ func TestUpstreamsShareOneCache(t *testing.T) {
 
 // BenchmarkServeUDPQuery serves a UDP session of one query the cache answers from its start to its end, as each query of a client that takes a new port for it is.
 func BenchmarkServeUDPQuery(b *testing.B) {
-	h := &Handler{Dialer: &fakeUpstream{}}
-	l := netflow.NewListener()
-	go h.Serve(l)
-	defer l.Close()
+	h := &Handler{DialContext: (&fakeUpstream{}).DialContext}
 	ask := func(port uint16) {
 		client := netip.AddrPortFrom(testClient.Addr(), port)
 		session := flowtest.NewSession(client, testServer)
@@ -885,7 +870,7 @@ func BenchmarkServeUDPQuery(b *testing.B) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			l.ServeFlow(ctx, flowtest.NewFlow("udp", client, testServer, session))
+			h.ServeFlow(ctx, flowtest.NewFlow("udp", client, testServer, session))
 		}()
 		session.Send([]byte(testQuery), testServer)
 		if _, _, ok := session.NextReply(testWait); !ok {
@@ -900,5 +885,55 @@ func BenchmarkServeUDPQuery(b *testing.B) {
 	b.ResetTimer()
 	for i := range b.N {
 		ask(uint16(1025 + i%60000))
+	}
+}
+
+// A Handler without a DialContext dials its upstream itself, with the zero net.Dialer.
+func TestNilDialContextDialsWithZeroDialer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	up := &fakeUpstream{}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				up.loop(conn)
+			}()
+		}
+	}()
+	server := netip.MustParseAddrPort(ln.Addr().String())
+	session := flowtest.NewSession(testClient, server)
+	s := &testUDP{testStart(t, &Handler{}, flowtest.NewFlow("udp", testClient, server, session)), session}
+	testExpectAnswered(t, s.ask(t, testAsk(t, "example.com.").query, server), 0x1234, "example.com.", 1)
+}
+
+// The Handler rejects the flows that carry no DNS.
+func TestRejectsOtherNetworks(t *testing.T) {
+	up := &fakeUpstream{}
+	f := flowtest.NewFlow("icmp", testClient, netip.AddrPortFrom(testServer.Addr(), 0), nil)
+	testMirror(up, 0).ServeFlow(t.Context(), f)
+	if !f.Rejected() || f.Accepted() {
+		t.Fatalf("icmp flow rejected %v and accepted %v, want rejected and never accepted", f.Rejected(), f.Accepted())
+	}
+	if dials := up.recorded(); len(dials) != 0 {
+		t.Fatalf("icmp flow dialled %v, want no dial", dials)
+	}
+}
+
+// A udp flow whose conn carries no datagrams is closed unanswered.
+func TestClosesUDPFlowWhoseConnIsNoPacketConn(t *testing.T) {
+	conn, client := net.Pipe()
+	defer client.Close()
+	f := flowtest.NewFlow("udp", testClient, testServer, conn)
+	testMirror(&fakeUpstream{}, 0).ServeFlow(t.Context(), f)
+	if _, err := client.Write([]byte("x")); err == nil {
+		t.Fatal("wrote to the conn of a udp flow that is no net.PacketConn after ServeFlow returned, want it closed")
 	}
 }

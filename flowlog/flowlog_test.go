@@ -22,7 +22,7 @@ import (
 var testClient = netip.MustParseAddrPort("198.18.0.1:4000")
 
 // testLogger returns a logger without date and time, and what it writes.
-func testLogger() (*syncBuffer, Logger) {
+func testLogger() (*syncBuffer, *log.Logger) {
 	captured := &syncBuffer{}
 	return captured, log.New(captured, "", 0)
 }
@@ -51,12 +51,12 @@ func (l failingListener) ListenPacket(context.Context, string, string) (net.Pack
 	return nil, l.err
 }
 
-func TestDialerListenPacketLogsItsFailure(t *testing.T) {
+func TestListenPacketLogsItsFailure(t *testing.T) {
 	captured, logger := testLogger()
 	listenErr := errors.New("listen refused")
-	d := &Dialer{ListenConfig: failingListener{listenErr}, Logger: logger}
+	listen := ListenPacket(failingListener{listenErr}.ListenPacket, logger)
 	ctx := netflow.WithClientAddr(context.Background(), &net.UDPAddr{IP: net.IPv4(198, 18, 0, 1), Port: 4000})
-	if pc, err := d.ListenPacket(ctx, "udp4", ":0"); !errors.Is(err, listenErr) {
+	if pc, err := listen(ctx, "udp4", ":0"); !errors.Is(err, listenErr) {
 		t.Fatalf("ListenPacket = %v, %v; want the listener's error", pc, err)
 	}
 	if got, want := captured.String(), "198.18.0.1:4000 -> udp4 :0: listen refused\n"; got != want {
@@ -237,12 +237,12 @@ func TestHandlerForgetsTheTargetsOfAUDPSessionBeyondMaxSeen(t *testing.T) {
 	}
 }
 
-func TestDialerLogsAFailedDial(t *testing.T) {
+func TestDialContextLogsAFailedDial(t *testing.T) {
 	captured, logger := testLogger()
 	refused := errors.New("dial refused")
-	d := &Dialer{Dialer: &net.Dialer{Control: func(string, string, syscall.RawConn) error { return refused }}, Logger: logger}
+	dial := DialContext((&net.Dialer{Control: func(string, string, syscall.RawConn) error { return refused }}).DialContext, logger)
 	ctx := netflow.WithClientAddr(context.Background(), &net.TCPAddr{IP: net.IPv4(198, 18, 0, 1), Port: 4000})
-	if conn, err := d.DialContext(ctx, "tcp", "192.0.2.9:443"); !errors.Is(err, refused) {
+	if conn, err := dial(ctx, "tcp", "192.0.2.9:443"); !errors.Is(err, refused) {
 		t.Fatalf("DialContext = %v, %v; want the dialer's error", conn, err)
 	}
 	if got, want := captured.String(), "198.18.0.1:4000 -> tcp 192.0.2.9:443: dial tcp 192.0.2.9:443: dial refused\n"; got != want {
@@ -339,4 +339,34 @@ func BenchmarkLogPacketConnReadFrom(b *testing.B) {
 		}
 		b.StopTimer()
 	}), log.New(io.Discard, "", 0)).ServeFlow(b.Context(), served)
+}
+
+// A nil dial and a nil listen are those of the zero net.Dialer and net.ListenConfig, whose failures are logged as any other.
+func TestNilDialAndListenAreThoseOfTheStandardLibrary(t *testing.T) {
+	captured, logger := testLogger()
+	dial, listen := DialContext(nil, logger), ListenPacket(nil, logger)
+	pc, err := listen(t.Context(), "udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("the function of ListenPacket(nil) = %v", err)
+	}
+	pc.Close()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	conn, err := dial(t.Context(), "tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("the function of DialContext(nil) = %v", err)
+	}
+	conn.Close()
+	if got := captured.String(); got != "" {
+		t.Fatalf("logged %q for a dial and a listen that succeeded, want nothing", got)
+	}
+	if _, err := dial(t.Context(), "bogus", "127.0.0.1:1"); err == nil {
+		t.Fatal("DialContext of network bogus succeeded")
+	}
+	if got := captured.String(); !strings.Contains(got, "bogus 127.0.0.1:1") {
+		t.Fatalf("logged %q for the failed dial, want a line naming bogus 127.0.0.1:1", got)
+	}
 }

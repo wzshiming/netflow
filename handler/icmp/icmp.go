@@ -1,5 +1,13 @@
-// Package icmp relays the echo requests of an ICMP session to their target through an ICMP socket of the machine itself, and the echo replies back to the client; no proxy carries ICMP.
-// Mount its Handler on a netflow.Mux for the "icmp" network, e.g. m.Handle("icmp", "", &icmp.Handler{ListenConfig: lc}); the package registers nothing itself.
+// Package icmp provides [netflow.Handler] implementations for ICMP echo
+// sessions. A [Handler] relays the echo requests of a session to their target
+// through an ICMP socket of the machine itself, and the echo replies back to
+// the client, as no proxy carries ICMP. An [Echo] answers them itself.
+//
+// Register them on a [netflow.ServeMux] for the "icmp" network; the package
+// registers nothing itself:
+//
+//	mux.Handle("icmp", "", &icmp.Handler{})
+//	mux.Handle("icmp", "198.18.0.1", icmp.Echo{})
 package icmp
 
 import (
@@ -23,13 +31,28 @@ import (
 
 var _ netflow.Handler = (*Handler)(nil)
 
-// Handler serves an ICMP echo session by sending its echo requests to their target from a socket of its own and the target's echo replies back to the client; it rejects other flows.
-// The socket is a datagram ICMP one, which Linux grants to the groups of net.ipv4.ping_group_range and macOS to everyone, else a raw one, which needs root or, on Windows, an administrator; a session whose socket cannot be opened is rejected.
+// A Handler serves an ICMP echo session by sending its echo requests to their
+// target from a socket of its own and the echo replies of the target back to
+// the client. It rejects other flows.
+//
+// The socket is a datagram ICMP one, which Linux grants to the groups of
+// net.ipv4.ping_group_range and macOS to everyone, else a raw one, which needs
+// root or, on Windows, an administrator. A session whose socket cannot be
+// opened is rejected.
+//
+// The zero value is a Handler ready to use. A Handler must not be copied after
+// first use.
 type Handler struct {
-	// ListenConfig opens the raw socket, and its Control also runs on the datagram one, as for network "ip4" or "ip6": one that keeps its sockets out of the capture, as the bypass package of the capture gives, does so for both. Nil is the zero ListenConfig.
+	// ListenConfig opens the raw socket, and its Control also runs on the
+	// datagram one, as for network "ip4" or "ip6": a ListenConfig that
+	// keeps its sockets out of the capture, as the bypass package of the
+	// capture gives, does so for both. If nil, the zero [net.ListenConfig]
+	// is used.
 	ListenConfig *net.ListenConfig
-	// Idle ends a session after this long without an echo request or reply; 0 means 30s.
-	Idle time.Duration
+
+	// IdleTimeout is how long a session may last without an echo request or
+	// reply. If zero, it is 30 seconds.
+	IdleTimeout time.Duration
 
 	// idents numbers the sessions, each sending its echo requests under its number where the kernel does not pick one.
 	idents atomic.Uint32
@@ -100,7 +123,7 @@ const (
 	echoReply4 = 0
 	echoReply6 = 129
 
-	// defaultIdle is the Idle of a Handler or Echo left 0.
+	// defaultIdle is the IdleTimeout of a Handler or Echo left 0.
 	defaultIdle = 30 * time.Second
 )
 
@@ -121,8 +144,12 @@ func isEcho(f netflow.Flow) bool {
 	return true
 }
 
-// ServeFlow opens the session's socket before accepting, so a failed open rejects the flow, then relays until the session idles, its conn or socket fails or ctx ends, and closes both.
-// An echo request the socket fails to send is lost alone. Only echo replies come back: an ICMP error about a request does not.
+// ServeFlow opens the socket of the session f before accepting it, so that a
+// failed open rejects the flow. It then relays until the session idles, its
+// conn or socket fails or ctx ends, and closes both.
+//
+// An echo request the socket fails to send is lost alone. Only echo replies
+// come back: an ICMP error about a request does not.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if !isEcho(f) {
 		return
@@ -149,7 +176,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	defer end()
 	stop := context.AfterFunc(ctx, end)
 	defer stop()
-	touch, stopIdle := idle.After(cmp.Or(h.Idle, defaultIdle), end)
+	touch, stopIdle := idle.After(cmp.Or(h.IdleTimeout, defaultIdle), end)
 	defer stopIdle()
 	ident := uint16(h.idents.Add(1))
 

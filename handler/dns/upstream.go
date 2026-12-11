@@ -83,7 +83,7 @@ func (h *Handler) drop(address string, l *link) {
 	h.mu.Unlock()
 }
 
-// run dials l, giving the dial Idle to come back, and hands each message read from its conn to the one awaiting it, until the conn fails or l ends; it then drops l and fails what it left unanswered.
+// run dials l, giving the dial IdleTimeout to come back, and hands each message read from its conn to the one awaiting it, until the conn fails or l ends; it then drops l and fails what it left unanswered.
 func (h *Handler) run(address string, l *link) {
 	defer l.cancel()
 	l.conn, l.err = h.dial(l.ctx, address)
@@ -122,7 +122,10 @@ func (h *Handler) run(address string, l *link) {
 	}
 }
 
-// dial dials the TCP conn on a goroutine of its own, so that neither the bound of Idle nor the end of ctx waits for a dialer that ignores its ctx; a conn that comes too late is closed.
+// zeroDialer dials for a Handler without a DialContext.
+var zeroDialer net.Dialer
+
+// dial dials the TCP conn on a goroutine of its own, so that neither the bound of IdleTimeout nor the end of ctx waits for a dialer that ignores its ctx; a conn that comes too late is closed.
 func (h *Handler) dial(ctx context.Context, address string) (net.Conn, error) {
 	bounded, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -132,10 +135,14 @@ func (h *Handler) dial(ctx context.Context, address string) (net.Conn, error) {
 		conn net.Conn
 		err  error
 	}
+	dial := h.DialContext
+	if dial == nil {
+		dial = zeroDialer.DialContext
+	}
 	done := make(chan result)
 	go func() {
 		// The conn keeps ctx, which a dialer may bind it to; only the wait for it is bounded.
-		conn, err := h.Dialer.DialContext(ctx, "tcp", address)
+		conn, err := dial(ctx, "tcp", address)
 		select {
 		case done <- result{conn, err}:
 		case <-bounded.Done():

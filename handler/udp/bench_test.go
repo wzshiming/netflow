@@ -76,10 +76,10 @@ var benchModes = []struct {
 	setup func(b *testing.B) (*Handler, netip.AddrPort)
 }{
 	{"symmetric", func(b *testing.B) (*Handler, netip.AddrPort) {
-		return &Handler{Dialer: benchEchoDialer{}}, udpFamilies[0].first
+		return &Handler{DialContext: benchEchoDialer{}.DialContext}, udpFamilies[0].first
 	}},
 	{"full cone", func(b *testing.B) (*Handler, netip.AddrPort) {
-		return &Handler{ListenConfig: &net.ListenConfig{}}, benchEchoServer(b)
+		return &Handler{ListenPacket: (&net.ListenConfig{}).ListenPacket}, benchEchoServer(b)
 	}},
 }
 

@@ -27,8 +27,8 @@ func TestLessMergesOverlappingPrefixesBeforeCarving(t *testing.T) {
 		{"carving splits", parse("::/8", "127.0.0.0/8"), parse("::/9"), parse("127.0.0.0/8", "80::/9")},
 		{"carving everything", parse("10.0.0.0/8"), parse("0.0.0.0/0"), nil},
 	} {
-		if got := Less(tc.set, tc.carved); !slices.Equal(got, tc.want) {
-			t.Errorf("%s: Less(%v, %v) = %v, want %v", tc.name, tc.set, tc.carved, got, tc.want)
+		if got := Difference(tc.set, tc.carved); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: Difference(%v, %v) = %v, want %v", tc.name, tc.set, tc.carved, got, tc.want)
 		}
 	}
 }
@@ -49,8 +49,8 @@ func TestLessSplitsAroundACarvedPrefixIntoTheFewestPrefixesSorted(t *testing.T) 
 		// 128.0.0.1/1 has host bits, which masking drops; the zero Prefix is invalid.
 		{"an unmasked prefix and an invalid one", []netip.Prefix{netip.MustParsePrefix("128.0.0.1/1"), {}, netip.MustParsePrefix("::/0")}, parse("0.0.0.0/1")},
 	} {
-		if got := Less(all, tc.carved); !slices.Equal(got, tc.want) {
-			t.Errorf("%s: Less(%v, %v) = %v, want %v", tc.name, all, tc.carved, got, tc.want)
+		if got := Difference(all, tc.carved); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: Difference(%v, %v) = %v, want %v", tc.name, all, tc.carved, got, tc.want)
 		}
 	}
 }
@@ -75,14 +75,14 @@ func BenchmarkLess(b *testing.B) {
 		b.Run(fmt.Sprintf("carved=%d", n), func(b *testing.B) {
 			b.ReportAllocs()
 			for range b.N {
-				Less(all, carved)
+				Difference(all, carved)
 			}
 		})
 	}
 }
 
-// lessOneByOne is Less as it carves one prefix after the other off the whole set, which takes as long as the two are long multiplied: what Less returns is told by it.
-func lessOneByOne(set, carved []netip.Prefix) []netip.Prefix {
+// differenceOneByOne is Difference as it carves one prefix after the other off the whole set, which takes as long as the two are long multiplied: what Difference returns is told by it.
+func differenceOneByOne(set, carved []netip.Prefix) []netip.Prefix {
 	var disjoint []netip.Prefix
 	for _, p := range set {
 		p = p.Masked()
@@ -141,8 +141,8 @@ func TestLessIsWhatCarvingOnePrefixAfterTheOtherLeaves(t *testing.T) {
 	}
 	for range 20000 {
 		set, carved := draw(), draw()
-		if got, want := Less(set, carved), lessOneByOne(slices.Clone(set), carved); !slices.Equal(got, want) {
-			t.Fatalf("Less(%v, %v) = %v, want %v", set, carved, got, want)
+		if got, want := Difference(set, carved), differenceOneByOne(slices.Clone(set), carved); !slices.Equal(got, want) {
+			t.Fatalf("Difference(%v, %v) = %v, want %v", set, carved, got, want)
 		}
 	}
 }
@@ -150,8 +150,8 @@ func TestLessIsWhatCarvingOnePrefixAfterTheOtherLeaves(t *testing.T) {
 func TestLessLeavesItsArgumentsAsTheyWere(t *testing.T) {
 	set, carved := parse("10.0.0.1/8", "10.0.0.0/7", "::/0"), parse("11.0.0.0/8", "10.128.0.0/9", "10.0.0.0/8")
 	wantSet, wantCarved := slices.Clone(set), slices.Clone(carved)
-	Less(set, carved)
+	Difference(set, carved)
 	if !slices.Equal(set, wantSet) || !slices.Equal(carved, wantCarved) {
-		t.Errorf("Less left its arguments as %v and %v, want them as they were, %v and %v", set, carved, wantSet, wantCarved)
+		t.Errorf("Difference left its arguments as %v and %v, want them as they were, %v and %v", set, carved, wantSet, wantCarved)
 	}
 }

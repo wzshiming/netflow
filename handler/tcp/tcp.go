@@ -1,5 +1,31 @@
-// Package tcp relays a TCP flow to its target, dialled through a netflow.Dialer, passing half-closes on between the two connections.
-// Mount its Handler on a netflow.Mux for the "tcp" network, e.g. m.Handle("tcp", "", &tcp.Handler{Dialer: d}); the package registers nothing itself.
+// Package tcp provides a [netflow.Handler] that relays a TCP flow to its
+// target, passing half-closes on between the two connections.
+//
+// Register a [Handler] on a [netflow.ServeMux] for the "tcp" network; the
+// package registers nothing itself:
+//
+//	mux.Handle("tcp", "", &tcp.Handler{DialContext: d.DialContext})
+//
+// # Optional interfaces
+//
+// A Handler relays between the conn of the flow and the conn it dialled. If a
+// conn has a method
+//
+//	CloseWrite() error
+//
+// as a [*net.TCPConn] has, the end of the other direction is passed on to it
+// with that method, and the flow goes on in the direction left open. Without it
+// the flow ends with the direction that ends first.
+//
+// While both directions are open, what is read from a [*net.TCPConn] or a
+// [*net.UnixConn] is copied with [io.Copy], which moves the bytes inside the
+// kernel where it can. A conn that wraps such a socket, and passes its reads,
+// deadlines and copies on to it, tells so with a method
+//
+//	RelayConn() net.Conn
+//
+// that returns the conn it wraps, and is then copied the same way. The conns of
+// package flowlog and of package tracker have it.
 package tcp
 
 import (
@@ -19,20 +45,30 @@ import (
 
 var _ netflow.Handler = (*Handler)(nil)
 
-// Handler serves a TCP flow by dialing its target through Dialer and passing the two connections' bytes into each other; it rejects other flows.
+// A Handler serves a TCP flow by dialling its target and passing the bytes of
+// the two connections into each other. It rejects the flows of other networks.
+//
+// The zero value is a Handler that dials with the zero [net.Dialer].
 type Handler struct {
-	Dialer netflow.Dialer
-	// HalfCloseIdle ends a flow after this long without a byte in the direction a half-close left open; 0 means 60s.
-	HalfCloseIdle time.Duration
+	// DialContext dials the target of a flow, with network "tcp". Its ctx
+	// carries the client of the flow, as [netflow.ClientAddr] returns it.
+	// If nil, the target is dialled with the zero [net.Dialer].
+	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
+
+	// HalfCloseTimeout is how long a flow may last without a byte in the
+	// direction a half-close left open. If zero, it is 60 seconds.
+	HalfCloseTimeout time.Duration
 }
 
-// ServeFlow dials f's target before accepting, so a failed dial resets the client, then passes half-closes on and ends with ctx or HalfCloseIdle, closing both conns.
+// ServeFlow dials the target of f before accepting it, so that a failed dial
+// resets the client. It then relays, passing half-closes on, until both
+// directions ended, ctx ends or HalfCloseTimeout passes, and closes both conns.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if f.Network() != "tcp" {
 		f.Reject()
 		return
 	}
-	remote, err := h.Dialer.DialContext(netflow.WithClientAddr(ctx, net.TCPAddrFromAddrPort(f.Client())), "tcp", f.Target().String())
+	remote, err := h.dialContext()(netflow.WithClientAddr(ctx, net.TCPAddrFromAddrPort(f.Client())), "tcp", f.Target().String())
 	if err != nil {
 		f.Reject()
 		return
@@ -45,8 +81,18 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	tunnel(ctx, conn, remote, h.halfCloseIdle())
 }
 
+// zeroDialer dials for a Handler without a DialContext.
+var zeroDialer net.Dialer
+
+func (h *Handler) dialContext() func(ctx context.Context, network, address string) (net.Conn, error) {
+	if h.DialContext != nil {
+		return h.DialContext
+	}
+	return zeroDialer.DialContext
+}
+
 func (h *Handler) halfCloseIdle() time.Duration {
-	return cmp.Or(h.HalfCloseIdle, 60*time.Second)
+	return cmp.Or(h.HalfCloseTimeout, 60*time.Second)
 }
 
 var bufferPool = sync.Pool{New: func() any { return new([32 * 1024]byte) }}

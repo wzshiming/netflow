@@ -40,7 +40,7 @@ func TestConeListensOnceAndRelaysEverySource(t *testing.T) {
 				t.Fatalf("ClientAddr(ListenPacket ctx) = %T %v, want the client's %T %v", got, got, want, want)
 			}
 			if dials := dialer.recorded(); len(dials) != 0 {
-				t.Fatalf("dialer.DialContext calls %+v, want none with ListenConfig set", dials)
+				t.Fatalf("dialer.DialContext calls %+v, want none with ListenPacket set", dials)
 			}
 			second.send(t, []byte("from second"))
 			if got, want := env.reply(t), (udpRead{"from second", fam.second}); got != want {
@@ -81,13 +81,13 @@ func TestConeListenFailureEndsSessionAndNextSessionListensAgain(t *testing.T) {
 }
 
 func TestConeIdleEndsSessionAndNextSessionListensAgain(t *testing.T) {
-	h := &Handler{Idle: 200 * time.Millisecond}
+	h := &Handler{IdleTimeout: 200 * time.Millisecond}
 	listener, _ := coneSetup(t, h)
 	env := testServe(t, h, testClient, udpFamilies[0].first)
 	env.send("open")
 	target := listener.nextCone(t, env)
 	target.recv(t)
-	udpRelayExpectClosed(t, target, "session idle past Handler.Idle 200ms")
+	udpRelayExpectClosed(t, target, "session idle past Handler.IdleTimeout 200ms")
 	env.waitDone(t, testWait, "the session idled")
 	testServe(t, h, testClient, udpFamilies[0].first).send("again")
 	waitFor(t, func() bool { return listener.opens() >= 2 }, "ListenPacket not called again by the session after the idle end")
@@ -171,7 +171,7 @@ func TestConeCancelEndsStalledSession(t *testing.T) {
 func udpRelayServe(t *testing.T, h *Handler, target string) (*testEnv, *udpRelayDialer) {
 	t.Helper()
 	dialer := newUDPRelayDialer(t)
-	h.Dialer = dialer
+	h.DialContext = dialer.DialContext
 	to := netip.MustParseAddrPort(target)
 	client := udpFamilies[0].client
 	if to.Addr().Is6() {
@@ -264,7 +264,7 @@ func TestTargetReusesItsSocket(t *testing.T) {
 func TestSymmetricDialFailureDropsTargetAndRedials(t *testing.T) {
 	h := &Handler{}
 	dialer := newUDPRelayDialer(t)
-	h.Dialer = dialer
+	h.DialContext = dialer.DialContext
 	dialer.fail(errors.New("udpRelay test dial failure"))
 	env := testServe(t, h, testClient, udpFamilies[0].first)
 	env.send("first")
@@ -290,7 +290,7 @@ func TestSymmetricDialFailureDropsTargetAndRedials(t *testing.T) {
 func TestSymmetricCancelEndsSessionWithStalledRemote(t *testing.T) {
 	h := &Handler{}
 	dialer := newUDPRelayDialer(t)
-	h.Dialer = dialer
+	h.DialContext = dialer.DialContext
 	dialer.stall()
 	env := testServe(t, h, testClient, udpFamilies[0].first)
 	env.send("datagram")
@@ -328,11 +328,11 @@ func TestSymmetricDialledReadErrorDropsTargetAndRedials(t *testing.T) {
 	}
 }
 
-// udpRelayTwoTargets serves a Handler{Idle: idle} in mode a session from one client to two targets, each reached by one datagram.
+// udpRelayTwoTargets serves a Handler{IdleTimeout: idle} in mode a session from one client to two targets, each reached by one datagram.
 func udpRelayTwoTargets(t *testing.T, mode relayMode, idle time.Duration) (env *testEnv, opener relayOpener, first, second relayEnd) {
 	t.Helper()
 	fam := udpFamilies[0]
-	h := &Handler{Idle: idle}
+	h := &Handler{IdleTimeout: idle}
 	opener = mode.setup(t, h)
 	env = testServe(t, h, fam.client, fam.first)
 	env.sendTo([]byte("to first"), fam.first)
@@ -458,7 +458,7 @@ func TestSymmetricIdleTargetClosesWhileSessionLives(t *testing.T) {
 		first.recv(t)
 	}
 	if !closed(second.gone()) {
-		t.Fatalf("second target's socket still open after %v without a datagram, want Handler.Idle %v to close it while datagrams flow to the first", 3*idle, idle)
+		t.Fatalf("second target's socket still open after %v without a datagram, want Handler.IdleTimeout %v to close it while datagrams flow to the first", 3*idle, idle)
 	}
 	if closed(first.gone()) || closed(env.done) {
 		t.Fatalf("first target's socket closed or session ended while datagrams flowed to it every %v, want only the idle target dropped", idle/5)
@@ -521,7 +521,7 @@ func (d heldDialer) DialContext(ctx context.Context, _, address string) (net.Con
 func TestSymmetricDroppedTargetEndsItsDial(t *testing.T) {
 	fam := udpFamilies[0]
 	d := heldDialer{started: make(chan string, 4), ended: make(chan string, 4)}
-	env := testServe(t, &Handler{Dialer: d, MaxTargets: 1}, fam.client, fam.first)
+	env := testServe(t, &Handler{DialContext: d.DialContext, MaxTargets: 1}, fam.client, fam.first)
 	env.sendTo([]byte("to first"), fam.first)
 	if got := testReceive(t, d.started, "the dial of the first target"); got != fam.first.String() {
 		t.Fatalf("first dial to %s, want %v", got, fam.first)
@@ -576,7 +576,7 @@ func TestSymmetricManyTargetsKeepOnlyMaxTargetsConnsOpen(t *testing.T) {
 	const targets, limit = 2000, 16
 	fam := udpFamilies[0]
 	d := &sinkDialer{}
-	env := testServe(t, &Handler{Dialer: d, MaxTargets: limit}, fam.client, fam.first)
+	env := testServe(t, &Handler{DialContext: d.DialContext, MaxTargets: limit}, fam.client, fam.first)
 	for i := range targets {
 		env.sendTo([]byte("query"), netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 1, byte(i >> 8), byte(i)}), 6881))
 	}
@@ -595,8 +595,8 @@ func TestSessionIdleClosesEverySocket(t *testing.T) {
 	for _, mode := range relayModes {
 		t.Run(mode.name, func(t *testing.T) {
 			_, _, first, second := udpRelayTwoTargets(t, mode, 200*time.Millisecond)
-			udpRelayExpectClosed(t, first, "first target of a session idle past Handler.Idle 200ms")
-			udpRelayExpectClosed(t, second, "second target of a session idle past Handler.Idle 200ms")
+			udpRelayExpectClosed(t, first, "first target of a session idle past Handler.IdleTimeout 200ms")
+			udpRelayExpectClosed(t, second, "second target of a session idle past Handler.IdleTimeout 200ms")
 		})
 	}
 }
@@ -605,15 +605,15 @@ func TestHandlerIdleDefaultsTo60Seconds(t *testing.T) {
 	if got := (&Handler{}).idle(); got != 60*time.Second {
 		t.Fatalf("Handler{}.idle() = %v, want the 60s default", got)
 	}
-	if got := (&Handler{Idle: 3 * time.Second}).idle(); got != 3*time.Second {
-		t.Fatalf("Handler{Idle: 3s}.idle() = %v, want 3s", got)
+	if got := (&Handler{IdleTimeout: 3 * time.Second}).idle(); got != 3*time.Second {
+		t.Fatalf("Handler{IdleTimeout: 3s}.idle() = %v, want 3s", got)
 	}
 }
 
-// udpRelayOpen serves a Handler{Idle: idle} in mode a session and returns it and its target once the first datagram arrived.
+// udpRelayOpen serves a Handler{IdleTimeout: idle} in mode a session and returns it and its target once the first datagram arrived.
 func udpRelayOpen(t *testing.T, mode relayMode, idle time.Duration) (*testEnv, relayEnd) {
 	t.Helper()
-	env, opener := mode.serve(t, &Handler{Idle: idle})
+	env, opener := mode.serve(t, &Handler{IdleTimeout: idle})
 	env.send("open")
 	target := opener.next(t, env)
 	target.recv(t)
@@ -625,7 +625,7 @@ func udpRelayExpectClosed(t *testing.T, target relayEnd, what string) {
 	select {
 	case <-target.gone():
 	case <-time.After(udpRelayIdleBound):
-		t.Fatalf("%s: socket still open %v later, want Handler.Idle to close it", what, udpRelayIdleBound)
+		t.Fatalf("%s: socket still open %v later, want Handler.IdleTimeout to close it", what, udpRelayIdleBound)
 	}
 }
 
@@ -633,7 +633,7 @@ func TestSessionEndsAfterIdle(t *testing.T) {
 	for _, mode := range relayModes {
 		t.Run(mode.name, func(t *testing.T) {
 			_, target := udpRelayOpen(t, mode, 200*time.Millisecond)
-			udpRelayExpectClosed(t, target, "session idle past Handler.Idle 200ms")
+			udpRelayExpectClosed(t, target, "session idle past Handler.IdleTimeout 200ms")
 		})
 	}
 }
@@ -654,7 +654,7 @@ func TestTrafficEitherWayExtendsIdle(t *testing.T) {
 					}
 					select {
 					case <-target.gone():
-						t.Fatalf("Handler closed the session while datagrams flowed %s every %v, want each to push back Handler.Idle %v", direction, idle/5, idle)
+						t.Fatalf("Handler closed the session while datagrams flowed %s every %v, want each to push back Handler.IdleTimeout %v", direction, idle/5, idle)
 					default:
 					}
 				}
@@ -675,7 +675,7 @@ func (d pipeDialer) DialContext(context.Context, string, string) (net.Conn, erro
 
 func TestCancelGivesDialledConnEOF(t *testing.T) {
 	dialer := pipeDialer{make(chan net.Conn, 1)}
-	env := testServe(t, &Handler{Dialer: dialer}, testClient, udpFamilies[0].first)
+	env := testServe(t, &Handler{DialContext: dialer.DialContext}, testClient, udpFamilies[0].first)
 	env.send("datagram")
 	remote := testReceive(t, dialer.remotes, "dialing the target")
 	t.Cleanup(func() { remote.Close() })
@@ -697,7 +697,7 @@ func TestCancelReturnsWithinBoundWithStalledRemote(t *testing.T) {
 	t.Run("symmetric", func(t *testing.T) {
 		h := &Handler{}
 		dialer := newUDPRelayDialer(t)
-		h.Dialer = dialer
+		h.DialContext = dialer.DialContext
 		dialer.stall()
 		env := testServe(t, h, testClient, udpFamilies[0].first)
 		env.send("datagram")
@@ -727,11 +727,11 @@ func TestCancelReturnsWithinBoundWithStalledRemote(t *testing.T) {
 
 func TestRejectsOtherNetworks(t *testing.T) {
 	for _, cone := range []bool{false, true} {
-		t.Run(fmt.Sprint("ListenConfig set ", cone), func(t *testing.T) {
+		t.Run(fmt.Sprint("ListenPacket set ", cone), func(t *testing.T) {
 			h := &Handler{}
 			listener, dialer := coneSetup(t, h)
 			if !cone {
-				h.ListenConfig = nil
+				h.ListenPacket = nil
 			}
 			env := testServeCtx(t, context.Background(), h, "tcp", testClient, udpFamilies[0].first)
 			env.send("datagram")
@@ -771,5 +771,30 @@ func TestQueueCopiesADatagramIntoAPooledBufferIfItHoldsIt(t *testing.T) {
 			t.Errorf("queue of a datagram of %d bytes: pooled buffer %v, want %v", tc.size, pooled, tc.pooled)
 		}
 		q.release()
+	}
+}
+
+// A Handler with neither a DialContext nor a ListenPacket dials each target itself, with the zero net.Dialer.
+func TestNilDialContextDialsWithZeroDialer(t *testing.T) {
+	target, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	go func() {
+		buf := make([]byte, 64)
+		for {
+			n, from, err := target.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			target.WriteTo(buf[:n], from)
+		}
+	}()
+	addr := target.LocalAddr().(*net.UDPAddr).AddrPort()
+	env := testServe(t, &Handler{}, testClient, addr)
+	env.send("ping")
+	if got := env.reply(t); got.payload != "ping" || got.from != addr {
+		t.Fatalf("client got %q from %v through a Handler without DialContext; want the target's echo of ping from %v", got.payload, got.from, addr)
 	}
 }

@@ -1,4 +1,9 @@
-// Package tracker keeps the conns the handlers dial and listen for, so that those of a family can be closed together: when the default interface of the family changes, as package defaultroute tells, the conns made on the one before would hang until they idle out, and closing them has the clients connect again at once.
+// Package tracker keeps the conns the handlers dial and listen for, so that
+// those of a network can be closed together.
+//
+// When the default interface of a network changes, as package defaultroute
+// tells, the conns made on the one before would hang until they idle out;
+// closing them has the clients connect again at once.
 package tracker
 
 import (
@@ -8,17 +13,18 @@ import (
 	"net"
 	"net/netip"
 	"sync"
-
-	"github.com/wzshiming/netflow"
 )
 
-// Dialer dials and listens through Dialer and ListenConfig, keeping each conn it hands out until that is closed.
-type Dialer struct {
-	// Dialer dials.
-	Dialer netflow.Dialer
-	// ListenConfig listens.
-	ListenConfig netflow.ListenConfig
-
+// A Tracker keeps the conns of the dial and listen functions it returns, each
+// until it is closed, so that those of a network can be closed together. Give
+// its functions to the handlers:
+//
+//	var conns tracker.Tracker
+//	h := &tcp.Handler{DialContext: conns.DialContext(nil)}
+//
+// The zero value is a Tracker with no conns, ready to use. A Tracker must not
+// be copied after first use.
+type Tracker struct {
 	mu    sync.Mutex
 	conns map[closer]bool // the value is whether the conn is IPv6
 }
@@ -26,59 +32,90 @@ type Dialer struct {
 type closer interface{ Close() error }
 
 var (
-	_ netflow.Dialer       = (*Dialer)(nil)
-	_ netflow.ListenConfig = (*Dialer)(nil)
+	zeroDialer       net.Dialer
+	zeroListenConfig net.ListenConfig
 )
 
-func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	conn, err := d.Dialer.DialContext(ctx, network, address)
-	if err != nil {
-		return nil, err
+// DialContext returns a function that dials with dial and has the Tracker keep
+// the conn it returns until that is closed. If dial is nil, the zero
+// [net.Dialer] dials.
+func (t *Tracker) DialContext(dial func(ctx context.Context, network, address string) (net.Conn, error)) func(ctx context.Context, network, address string) (net.Conn, error) {
+	if dial == nil {
+		dial = zeroDialer.DialContext
 	}
-	tc := &trackedConn{Conn: conn, d: d}
-	d.add(tc, isIPv6(conn.RemoteAddr()))
-	return tc, nil
-}
-
-func (d *Dialer) ListenPacket(ctx context.Context, network, address string) (net.PacketConn, error) {
-	pc, err := d.ListenConfig.ListenPacket(ctx, network, address)
-	if err != nil {
-		return nil, err
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		tc := &trackedConn{Conn: conn, t: t}
+		t.add(tc, isIPv6(conn.RemoteAddr()))
+		return tc, nil
 	}
-	tc := &trackedPacketConn{PacketConn: pc, d: d}
-	d.add(tc, isIPv6(pc.LocalAddr()))
-	return tc, nil
 }
 
-func (d *Dialer) add(c closer, ipv6 bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.conns == nil {
-		d.conns = map[closer]bool{}
+// ListenPacket returns a function that opens a packet socket with listen and
+// has the Tracker keep it until it is closed. If listen is nil, the zero
+// [net.ListenConfig] listens.
+func (t *Tracker) ListenPacket(listen func(ctx context.Context, network, address string) (net.PacketConn, error)) func(ctx context.Context, network, address string) (net.PacketConn, error) {
+	if listen == nil {
+		listen = zeroListenConfig.ListenPacket
 	}
-	d.conns[c] = ipv6
+	return func(ctx context.Context, network, address string) (net.PacketConn, error) {
+		pc, err := listen(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		tc := &trackedPacketConn{PacketConn: pc, t: t}
+		t.add(tc, isIPv6(pc.LocalAddr()))
+		return tc, nil
+	}
 }
 
-func (d *Dialer) remove(c closer) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	delete(d.conns, c)
+func (t *Tracker) add(c closer, ipv6 bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.conns == nil {
+		t.conns = map[closer]bool{}
+	}
+	t.conns[c] = ipv6
 }
 
-// CloseFamily closes every conn of the family still open, IPv6 or else IPv4, returning how many it closed.
-func (d *Dialer) CloseFamily(ipv6 bool) int {
-	d.mu.Lock()
+func (t *Tracker) remove(c closer) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.conns, c)
+}
+
+// CloseNetwork closes every conn of network, "ip4" or "ip6", that is still
+// open, and returns how many it closed. A conn to or from an IPv4-mapped IPv6
+// address is one of "ip4". It returns a [net.UnknownNetworkError] for another
+// network.
+//
+// The network is what a Change of package defaultroute tells, so that the conns
+// made over a default route that changed are closed with
+// t.CloseNetwork(change.Network).
+func (t *Tracker) CloseNetwork(network string) (int, error) {
+	var ipv6 bool
+	switch network {
+	case "ip4":
+	case "ip6":
+		ipv6 = true
+	default:
+		return 0, net.UnknownNetworkError(network)
+	}
+	t.mu.Lock()
 	var closing []closer
-	for c, v6 := range d.conns {
+	for c, v6 := range t.conns {
 		if v6 == ipv6 {
 			closing = append(closing, c)
 		}
 	}
-	d.mu.Unlock()
+	t.mu.Unlock()
 	for _, c := range closing {
 		c.Close()
 	}
-	return len(closing)
+	return len(closing), nil
 }
 
 // isIPv6 reports whether addr is an IPv6 one other than an IPv4-mapped one.
@@ -92,11 +129,11 @@ func isIPv6(addr net.Addr) bool {
 
 type trackedConn struct {
 	net.Conn
-	d *Dialer
+	t *Tracker
 }
 
 func (c *trackedConn) Close() error {
-	c.d.remove(c)
+	c.t.remove(c)
 	return c.Conn.Close()
 }
 
@@ -119,10 +156,10 @@ func (c *trackedConn) RelayConn() net.Conn { return c.Conn }
 
 type trackedPacketConn struct {
 	net.PacketConn
-	d *Dialer
+	t *Tracker
 }
 
 func (c *trackedPacketConn) Close() error {
-	c.d.remove(c)
+	c.t.remove(c)
 	return c.PacketConn.Close()
 }

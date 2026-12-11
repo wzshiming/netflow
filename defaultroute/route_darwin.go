@@ -9,8 +9,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Interface returns the interface holding the family's default route, or ErrNoDefaultRoute when there is none.
-func Interface(ipv6 bool) (*net.Interface, error) {
+// lookupInterface returns the interface holding the family's default route, or ErrNoDefaultRoute when there is none.
+func lookupInterface(ipv6 bool) (*net.Interface, error) {
 	af := unix.AF_INET
 	if ipv6 {
 		af = unix.AF_INET6

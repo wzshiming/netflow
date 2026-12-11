@@ -1,5 +1,15 @@
-// Package flowlog logs the flows a netflow.Handler serves, and the dials and listens that fail for them.
-// Wrap a handler, usually the netflow.Mux, with Handler, and give the handlers a Dialer to dial and listen through.
+// Package flowlog logs the flows a [netflow.Handler] serves, and the dials and
+// listens that fail for them.
+//
+// Wrap a handler, usually the [netflow.ServeMux], with [Handler], and the
+// functions the handlers dial and listen with in [DialContext] and
+// [ListenPacket]:
+//
+//	mux := netflow.NewServeMux()
+//	mux.Handle("tcp", "", &tcp.Handler{
+//		DialContext: flowlog.DialContext(d.DialContext, nil),
+//	})
+//	h := flowlog.Handler(mux, nil)
 package flowlog
 
 import (
@@ -17,62 +27,73 @@ import (
 	"github.com/wzshiming/netflow"
 )
 
-// Logger is what the package logs each line with; a *log.Logger is one.
-type Logger interface {
-	Printf(format string, v ...any)
-}
-
 // printer returns logger, or log.Default() for nil.
-func printer(logger Logger) Logger {
+func printer(logger *log.Logger) *log.Logger {
 	if logger == nil {
 		return log.Default()
 	}
 	return logger
 }
 
-// Dialer dials and listens for the handlers, logging each dial and listen that fails with the client it was for, the netflow.ClientAddr of its ctx.
-type Dialer struct {
-	// Dialer dials.
-	Dialer netflow.Dialer
-	// ListenConfig listens.
-	ListenConfig netflow.ListenConfig
-	// Logger is logged with; nil is log.Default().
-	Logger Logger
-}
-
 var (
-	_ netflow.Dialer       = (*Dialer)(nil)
-	_ netflow.ListenConfig = (*Dialer)(nil)
+	zeroDialer       net.Dialer
+	zeroListenConfig net.ListenConfig
 )
 
 // logFailure logs err as the failure of a dial or listen of network and address for the client ctx carries.
-func logFailure(ctx context.Context, logger Logger, network, address string, err error) {
+func logFailure(ctx context.Context, logger *log.Logger, network, address string, err error) {
 	client := "unknown"
 	if addr := netflow.ClientAddr(ctx); addr != nil {
 		client = addr.String()
 	}
-	printer(logger).Printf("%s -> %s %s: %v", client, network, address, err)
+	logger.Printf("%s -> %s %s: %v", client, network, address, err)
 }
 
-func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	conn, err := d.Dialer.DialContext(ctx, network, address)
-	if err != nil {
-		logFailure(ctx, d.Logger, network, address, err)
+// DialContext returns a function that dials with dial and logs each dial that
+// fails with logger, with the client it was for, which [netflow.ClientAddr]
+// returns for its ctx. If dial is nil, the zero [net.Dialer] dials; if logger
+// is nil, [log.Default] is used.
+func DialContext(dial func(ctx context.Context, network, address string) (net.Conn, error), logger *log.Logger) func(ctx context.Context, network, address string) (net.Conn, error) {
+	if dial == nil {
+		dial = zeroDialer.DialContext
 	}
-	return conn, err
-}
-
-func (d *Dialer) ListenPacket(ctx context.Context, network, address string) (net.PacketConn, error) {
-	pc, err := d.ListenConfig.ListenPacket(ctx, network, address)
-	if err != nil {
-		logFailure(ctx, d.Logger, network, address, err)
+	logger = printer(logger)
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			logFailure(ctx, logger, network, address, err)
+		}
+		return conn, err
 	}
-	return pc, err
 }
 
-// Handler returns a handler that serves each flow with next and logs it with logger, nil being log.Default(): as it starts, each further target a UDP session sends to, and as it ends, either rejected or with the bytes it carried each way and how long it lasted.
-// A further target is logged once for as long as its session remembers it, which it does of the 1024 it sent to last at least; an IPv4-mapped target is its IPv4 one.
-func Handler(next netflow.Handler, logger Logger) netflow.Handler {
+// ListenPacket returns a function that opens a packet socket with listen and
+// logs each listen that fails with logger, with the client it was for, which
+// [netflow.ClientAddr] returns for its ctx. If listen is nil, the zero
+// [net.ListenConfig] listens; if logger is nil, [log.Default] is used.
+func ListenPacket(listen func(ctx context.Context, network, address string) (net.PacketConn, error), logger *log.Logger) func(ctx context.Context, network, address string) (net.PacketConn, error) {
+	if listen == nil {
+		listen = zeroListenConfig.ListenPacket
+	}
+	logger = printer(logger)
+	return func(ctx context.Context, network, address string) (net.PacketConn, error) {
+		pc, err := listen(ctx, network, address)
+		if err != nil {
+			logFailure(ctx, logger, network, address, err)
+		}
+		return pc, err
+	}
+}
+
+// Handler returns a handler that serves each flow with next and logs it with
+// logger, or with [log.Default] if logger is nil. It logs a flow as it starts,
+// each further target a UDP session sends to, and the flow as it ends, either
+// rejected or with the bytes it carried each way and how long it lasted.
+//
+// A further target is logged once for as long as its session remembers it,
+// which it does of the 1024 it sent to last at least; an IPv4-mapped target is
+// logged as its IPv4 one.
+func Handler(next netflow.Handler, logger *log.Logger) netflow.Handler {
 	logger = printer(logger)
 	return netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
 		lf := &logFlow{Flow: f, logger: logger, start: time.Now()}
@@ -93,7 +114,7 @@ type logFlow struct {
 	netflow.Flow
 	// name is the flow as its log lines begin: its client, network and target.
 	name   string
-	logger Logger
+	logger *log.Logger
 	start  time.Time
 
 	mu   sync.Mutex
@@ -179,7 +200,7 @@ const maxSeen = 1024
 type logPacketConn struct {
 	*logConn
 	pc     net.PacketConn
-	logger Logger
+	logger *log.Logger
 	client netip.AddrPort
 	mu     sync.Mutex
 	// seen holds the targets logged, an IPv4-mapped one as IPv4, and no more than maxSeen: one more has them all forgotten, so that a session sending to targets without end holds no more, and each is then logged anew at its next datagram.

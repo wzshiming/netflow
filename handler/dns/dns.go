@@ -1,5 +1,15 @@
-// Package dns is a mirror DNS server: it answers the DNS queries of the conns it serves, over UDP and over TCP, with what the upstream DNS server answers, which it asks over TCP so that DNS keeps working through a proxy that only carries TCP, and keeps to answer later queries itself, also while the upstream is down.
-// Its Handler serves the conns of a net.Listener, which a netflow.Listener mounted on a netflow.Mux for both networks at the DNS port gives it, e.g. l := netflow.NewListener(); m.Handle("udp", ":53", l); m.Handle("tcp", ":53", l); go h.Serve(l); the package registers nothing itself.
+// Package dns provides a [netflow.Handler] that is a mirror DNS server: it
+// answers the DNS queries of the flows it serves, over UDP and over TCP, with
+// what the upstream DNS server answers. It asks the upstream over TCP, so that
+// DNS keeps working through a proxy that only carries TCP, and keeps the
+// replies to answer later queries itself, also while the upstream is down.
+//
+// Register a [Handler] on a [netflow.ServeMux] for both networks at the DNS
+// port; the package registers nothing itself:
+//
+//	h := &dns.Handler{}
+//	mux.Handle("udp", ":53", h)
+//	mux.Handle("tcp", ":53", h)
 package dns
 
 import (
@@ -17,31 +27,88 @@ import (
 	"github.com/wzshiming/netflow/internal/idle"
 )
 
-// Handler serves a UDP session or a TCP conn as a DNS server that mirrors its upstream: every DNS query a client sends gets the answer of the upstream, which is the servers of Upstreams or else the server the client addressed, asked over TCP conns dialled through Dialer that all flows share.
-// The replies are kept in a cache all flows share, and a query a kept reply answers is answered from it at once: within the lifetime the TTLs of the reply give it without asking upstream, and for Stale after with TTLs of 0, the upstream then being asked for a new reply once the client has its answer, so that a mirror whose upstream is down goes on answering what it has.
-// A query no kept reply answers goes upstream, once for the clients asking the same at once, is sent once more on a new conn if a failed one left it unanswered, and is answered with SERVFAIL if the upstream does not answer.
-// A reply too long for the client's UDP payload size, 512 bytes unless its OPT record tells more, is sent truncated, for the client to ask again over TCP.
-// Over UDP a query is read up to 4096 bytes, far more than one question and its OPT record take: a longer one is cut there and so, not parsing, refused; over TCP it is read whole.
-// Any other request is refused without asking upstream: a zone transfer, which takes more than one reply, with REFUSED, another opcode with NOTIMP, and a query of not exactly one question, or that does not parse, with FORMERR.
+var _ netflow.Handler = (*Handler)(nil)
+
+// A Handler serves a UDP session or a TCP connection as a DNS server that
+// mirrors its upstream: every DNS query a client sends gets the answer of the
+// upstream, which is the servers of Upstreams or else the server the client
+// addressed, asked over TCP conns, dialled through DialContext, that all the
+// flows served share. It rejects the flows of other networks.
+//
+// The replies are kept in a cache all the flows served share, and a query a
+// kept reply answers is answered from it at once: within the lifetime the TTLs
+// of the reply give it without asking upstream, and for MaxStale after with
+// TTLs of 0, the upstream then being asked for a new reply once the client has
+// its answer, so that a mirror whose upstream is down goes on answering what it
+// has.
+//
+// A query no kept reply answers goes upstream, once for the clients asking the
+// same at once, is sent once more on a new conn if a failed one left it
+// unanswered, and is answered with SERVFAIL if the upstream does not answer.
+//
+// A reply too long for the UDP payload size of the client, 512 bytes unless its
+// OPT record tells more, is sent truncated, for the client to ask again over
+// TCP. Over UDP a query is read up to 4096 bytes, far more than one question
+// and its OPT record take: a longer one is cut there and so, not parsing,
+// refused; over TCP it is read whole.
+//
+// Any other request is refused without asking upstream: a zone transfer, which
+// takes more than one reply, with REFUSED, another opcode with NOTIMP, and a
+// query of not exactly one question, or that does not parse, with FORMERR.
+//
+// The zero value is a Handler that mirrors each server its clients address,
+// dialled with the zero [net.Dialer]. A Handler must not be copied after first
+// use.
 type Handler struct {
-	Dialer netflow.Dialer
-	// Upstreams, when set, are the host:port of the DNS servers mirrored, as one, for every query, whichever server the client addressed; replies still come back from that server. Empty mirrors each addressed server.
-	// A query goes to the first of them, and on to the next when one fails: when it cannot be dialled, does not answer within its share of Idle, which the servers not yet asked split evenly, or answers SERVFAIL; the reply of the last one asked stands.
-	// A server that failed to answer is asked after the others for the FailedFor that follows. Set them before the Handler serves flows.
+	// DialContext dials the upstream servers, with network "tcp". Its ctx
+	// carries the client of the flow the dial is for, as
+	// [netflow.ClientAddr] returns it. If nil, they are dialled with the
+	// zero [net.Dialer].
+	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
+
+	// Upstreams, if not empty, are the host:port addresses of the DNS
+	// servers mirrored, as one, for every query, whichever server the
+	// client addressed; replies still come back from that server. If empty,
+	// each addressed server is mirrored.
+	//
+	// A query goes to the first of them, and on to the next when one fails:
+	// when it cannot be dialled, does not answer within its share of
+	// IdleTimeout, which the servers not yet asked split evenly, or answers
+	// SERVFAIL. The reply of the last one asked stands. A server that
+	// failed to answer is asked after the others for the FailTimeout that
+	// follows.
+	//
+	// Upstreams must be set before the Handler serves a flow.
 	Upstreams []string
-	// FailedFor is how long a server of Upstreams that failed to answer is asked after the others; 0 means 30s, a negative value not at all.
-	FailedFor time.Duration
-	// MaxInFlight is how many queries of one flow may wait for their answers at once: a UDP session drops the queries beyond it, a TCP conn reads no more until one is answered. 0 means 64.
+
+	// FailTimeout is how long a server of Upstreams that failed to answer
+	// is asked after the others. If zero, it is 30 seconds; if negative, a
+	// server that failed keeps its place.
+	FailTimeout time.Duration
+
+	// MaxInFlight is how many queries of one flow may wait for their
+	// answers at once: a UDP session drops the queries beyond it, a TCP
+	// connection reads no more until one is answered. If zero, it is 64.
 	MaxInFlight int
-	// Idle ends a flow after this long without a message either way and none awaiting its answer; a query the upstream leaves unanswered, or a TCP dial not back, for this long is given up. 0 means 10s.
-	Idle time.Duration
-	// CacheSize is the most replies the cache keeps to answer later DNS queries with; 0 means 4096, a negative value disables the cache.
+
+	// IdleTimeout is how long a flow is served without a message either way
+	// and none awaiting its answer; a query the upstream leaves unanswered,
+	// or a TCP dial not back, for this long is given up. If zero, it is 10
+	// seconds.
+	IdleTimeout time.Duration
+
+	// CacheSize is the most replies the cache keeps to answer later DNS
+	// queries with. If zero, it is 4096; if negative, the cache is
+	// disabled.
 	CacheSize int
 
-	// Stale is how long past its lifetime a kept reply still answers, while the upstream is asked for a new one or does not give one; 0 means 24h, a negative value not at all.
-	Stale time.Duration
+	// MaxStale is how long past its lifetime a kept reply still answers,
+	// while the upstream is asked for a new one or does not give one. If
+	// zero, it is 24 hours; if negative, no reply answers past its
+	// lifetime.
+	MaxStale time.Duration
 
-	// sized guards the one copy of CacheSize and Stale into cache, which the first flow makes.
+	// sized guards the one copy of CacheSize and MaxStale into cache, which the first flow makes.
 	sized sync.Once
 	cache cache
 
@@ -63,7 +130,7 @@ func (h *Handler) mirrored(addressed string) (upstream string, servers []string)
 
 // answers returns the cache of h, sized by CacheSize.
 func (h *Handler) answers() *cache {
-	h.sized.Do(func() { h.cache.size, h.cache.keep = h.CacheSize, h.Stale })
+	h.sized.Do(func() { h.cache.size, h.cache.keep = h.CacheSize, h.MaxStale })
 	return &h.cache
 }
 
@@ -75,31 +142,45 @@ func (h *Handler) maxInFlight() int {
 }
 
 func (h *Handler) idle() time.Duration {
-	return cmp.Or(h.Idle, 10*time.Second)
+	return cmp.Or(h.IdleTimeout, 10*time.Second)
 }
 
-// Serve accepts the conns of l, each on its own goroutine, until l fails, and returns that error.
-// A conn that is a net.PacketConn is served as a UDP session: each DNS query is answered from the server it was sent to, which ReadFrom returns as a *net.UDPAddr, with a WriteTo from that address.
-// Any other conn is served as a TCP one, which the client dialled to the server at its LocalAddr.
-// A conn is served until it idles or fails, a TCP one also once its client closed it and has every answer; it is then closed, and with the last conn served every upstream conn.
-// The dials for a conn carry its RemoteAddr as netflow.ClientAddr.
-func (h *Handler) Serve(l net.Listener) error {
-	for {
-		conn, err := l.Accept()
+// ServeFlow accepts f, a UDP session or a TCP connection, and answers its DNS
+// queries until it idles, its conn fails or ctx ends; a TCP connection is also
+// served only until its client closed it and has every answer. It then closes
+// the conn, and with the last flow served every upstream conn. It rejects the
+// flows of other networks.
+//
+// Each query of a UDP session is answered from the server it was sent to,
+// which the ReadFrom of the session returns, with a WriteTo from that address.
+// The queries of a TCP connection are those to the server the client dialled,
+// the target of f.
+//
+// The dials for a flow carry its client, as [netflow.ClientAddr] returns it.
+func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
+	switch f.Network() {
+	case "udp":
+		conn, err := f.Accept()
 		if err != nil {
-			return err
+			return
 		}
-		go h.serveConn(conn)
-	}
-}
-
-func (h *Handler) serveConn(conn net.Conn) {
-	ctx := netflow.WithClientAddr(context.Background(), conn.RemoteAddr())
-	if pc, ok := conn.(net.PacketConn); ok {
+		pc, ok := conn.(net.PacketConn)
+		if !ok {
+			conn.Close()
+			return
+		}
+		ctx = netflow.WithClientAddr(ctx, net.UDPAddrFromAddrPort(f.Client()))
 		h.serve(ctx, conn, func(ctx context.Context, s *session) { s.serveUDP(ctx, pc) })
-		return
+	case "tcp":
+		conn, err := f.Accept()
+		if err != nil {
+			return
+		}
+		ctx = netflow.WithClientAddr(ctx, net.TCPAddrFromAddrPort(f.Client()))
+		h.serve(ctx, conn, func(ctx context.Context, s *session) { s.serveTCP(ctx, conn, f.Target().String()) })
+	default:
+		f.Reject()
 	}
-	h.serve(ctx, conn, func(ctx context.Context, s *session) { s.serveTCP(ctx, conn, conn.LocalAddr().String()) })
 }
 
 // serve runs answer on a session of conn, which it closes once answer returned or the session idled.

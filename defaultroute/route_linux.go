@@ -19,10 +19,10 @@ import (
 	"github.com/wzshiming/netflow/internal/netlink"
 )
 
-// Interface returns the interface holding the family's default route, or ErrNoDefaultRoute when there is none.
+// lookupInterface returns the interface holding the family's default route, or ErrNoDefaultRoute when there is none.
 // It asks the kernel which route it would use to reach a public address, so policy rules and tables other than main count;
 // when that route is not a default one, a route a TUN captures with for instance, or netlink fails, it reads the main table's default from /proc.
-func Interface(ipv6 bool) (*net.Interface, error) {
+func lookupInterface(ipv6 bool) (*net.Interface, error) {
 	if iface, err := kernelDefault(ipv6); err == nil {
 		return iface, nil
 	}

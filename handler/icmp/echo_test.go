@@ -110,14 +110,14 @@ func TestEchoRejectsOtherNetworks(t *testing.T) {
 
 func TestEchoEndsAnIdleSession(t *testing.T) {
 	fam := icmpFamilies[0]
-	env := testServeEcho(t, Echo{Idle: 200 * time.Millisecond}, "icmp", fam.client, fam.target)
+	env := testServeEcho(t, Echo{IdleTimeout: 200 * time.Millisecond}, "icmp", fam.client, fam.target)
 	start := time.Now()
 	if env.exchange(t, echo(fam.request, 1, "x"), testWait) == nil {
 		t.Fatal("echo request got no reply")
 	}
 	env.returned(t)
 	if elapsed := time.Since(start); elapsed < 200*time.Millisecond {
-		t.Fatalf("session ended %v after its last echo request, want it kept for the Idle of 200ms", elapsed)
+		t.Fatalf("session ended %v after its last echo request, want it kept for the IdleTimeout of 200ms", elapsed)
 	}
 	if _, err := env.client.Write(echo(fam.request, 2, "x")); err == nil {
 		t.Fatal("client wrote to the session's conn after ServeFlow returned, want it closed")

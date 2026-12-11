@@ -66,7 +66,7 @@ func (h *Handler) answer(ctx context.Context, upstream string, servers []string,
 	return reply, nil
 }
 
-// ask returns what upstream, whose servers are at servers, replies to query, a DNS query of id and key k, within Idle and ctx, and has the cache keep it; a reply that fails, as one the cache cannot keep, leaves the reply kept before in its place.
+// ask returns what upstream, whose servers are at servers, replies to query, a DNS query of id and key k, within IdleTimeout and ctx, and has the cache keep it; a reply that fails, as one the cache cannot keep, leaves the reply kept before in its place.
 // It asks the servers in turn until one answers other than SERVFAIL, each within an even share of the time left, and returns the reply of the last one that gave any.
 func (h *Handler) ask(ctx context.Context, upstream string, servers []string, id uint16, k key, query []byte) ([]byte, error) {
 	flow := ctx
@@ -103,13 +103,13 @@ func (h *Handler) ask(ctx context.Context, upstream string, servers []string, id
 	return reply, nil
 }
 
-// order returns servers with those that failed to answer within FailedFor after the others.
+// order returns servers with those that failed to answer within FailTimeout after the others.
 func (h *Handler) order(servers []string) []string {
 	if len(servers) < 2 {
 		return servers
 	}
 	now := time.Now()
-	failedFor := cmp.Or(h.FailedFor, 30*time.Second)
+	failedFor := cmp.Or(h.FailTimeout, 30*time.Second)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ordered := make([]string, 0, len(servers))

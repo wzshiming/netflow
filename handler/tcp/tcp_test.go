@@ -68,11 +68,11 @@ func (d *fakeDialer) expectOnly(t *testing.T, address string, client netip.AddrP
 	t.Helper()
 	dials := d.recorded()
 	if len(dials) != 1 {
-		t.Fatalf("Dialer.DialContext called %d times %+v, want once", len(dials), dials)
+		t.Fatalf("DialContext called %d times %+v, want once", len(dials), dials)
 	}
 	got := dials[0]
 	if got.network != "tcp" || got.address != address {
-		t.Fatalf(`Dialer.DialContext(%q, %q), want ("tcp", %q)`, got.network, got.address, address)
+		t.Fatalf(`DialContext(%q, %q), want ("tcp", %q)`, got.network, got.address, address)
 	}
 	if want := net.TCPAddrFromAddrPort(client); got.client == nil || fmt.Sprintf("%T %v", got.client, got.client) != fmt.Sprintf("%T %v", want, want) {
 		t.Fatalf("ClientAddr(dial ctx) = %T %v, want the client's %T %v", got.client, got.client, want, want)
@@ -155,7 +155,7 @@ func testServeHandler(t *testing.T, h *Handler, network string, client, target n
 	accepted, peer := loopbackPair(t)
 	env := &testEnv{flow: flowtest.NewFlow(network, client, target, accepted), dialer: d, accepted: accepted, client: peer, done: make(chan struct{})}
 	d.flow = env.flow
-	h.Dialer = d
+	h.DialContext = d.DialContext
 	ctx, cancel := context.WithCancel(context.Background())
 	env.cancel = cancel
 	go func() {
@@ -359,16 +359,16 @@ func TestRejectsOtherNetworks(t *testing.T) {
 	}
 }
 
-// testIdle is the HalfCloseIdle under test; testIdleWindow is how long after a half-close its close may take.
+// testIdle is the HalfCloseTimeout under test; testIdleWindow is how long after a half-close its close may take.
 const (
 	testIdle       = 400 * time.Millisecond
 	testIdleWindow = 2*testIdle + 2*time.Second
 )
 
-// testIdleEnv serves a TCP flow whose dial answers with dialled through a Handler whose HalfCloseIdle is testIdle.
+// testIdleEnv serves a TCP flow whose dial answers with dialled through a Handler whose HalfCloseTimeout is testIdle.
 func testIdleEnv(t *testing.T, dialled net.Conn) *testEnv {
 	t.Helper()
-	return testServeHandler(t, &Handler{HalfCloseIdle: testIdle}, "tcp", testClient, testTarget, &fakeDialer{conn: dialled})
+	return testServeHandler(t, &Handler{HalfCloseTimeout: testIdle}, "tcp", testClient, testTarget, &fakeDialer{conn: dialled})
 }
 
 // expectIdleClose expects ServeFlow to return no sooner than testIdle and within testIdleWindow after start, both conns closed.
@@ -377,10 +377,10 @@ func (e *testEnv) expectIdleClose(t *testing.T, start time.Time, dialled net.Con
 	select {
 	case <-e.done:
 	case <-time.After(time.Until(start.Add(testIdleWindow))):
-		t.Fatalf("ServeFlow still serving %v after the half-close, want both conns closed once the open direction idled for HalfCloseIdle %v", testIdleWindow, testIdle)
+		t.Fatalf("ServeFlow still serving %v after the half-close, want both conns closed once the open direction idled for HalfCloseTimeout %v", testIdleWindow, testIdle)
 	}
 	if elapsed := time.Since(start); elapsed < testIdle {
-		t.Fatalf("ServeFlow returned %v after the half-close, want no sooner than HalfCloseIdle %v", elapsed.Round(time.Millisecond), testIdle)
+		t.Fatalf("ServeFlow returned %v after the half-close, want no sooner than HalfCloseTimeout %v", elapsed.Round(time.Millisecond), testIdle)
 	}
 	testClosed(t, e.accepted, "the flow's conn")
 	testClosed(t, dialled, "the dialled conn")
@@ -444,7 +444,7 @@ func testSendPastIdle(t *testing.T, env *testEnv, from, to *net.TCPConn) {
 	for start := time.Now(); time.Since(start) < 2*testIdle+testIdle/2; time.Sleep(testIdle / 8) {
 		select {
 		case <-env.done:
-			t.Fatalf("ServeFlow returned %v into a byte sent every %v, want each forwarded byte to restart HalfCloseIdle %v", time.Since(start).Round(time.Millisecond), testIdle/8, testIdle)
+			t.Fatalf("ServeFlow returned %v into a byte sent every %v, want each forwarded byte to restart HalfCloseTimeout %v", time.Since(start).Round(time.Millisecond), testIdle/8, testIdle)
 		default:
 		}
 		testRelay(t, from, to, "tick")
@@ -456,7 +456,7 @@ func testSendPastIdle(t *testing.T, env *testEnv, from, to *net.TCPConn) {
 	env.wait(t, "the open direction ended on its own")
 }
 
-func TestBytesKeepAHalfClosedFlowPastHalfCloseIdle(t *testing.T) {
+func TestBytesKeepAHalfClosedFlowPastHalfCloseTimeout(t *testing.T) {
 	t.Run("from the client after the target's half-close", func(t *testing.T) {
 		dialled, target := loopbackPair(t)
 		env := testIdleEnv(t, dialled)
@@ -477,25 +477,25 @@ func TestBytesKeepAHalfClosedFlowPastHalfCloseIdle(t *testing.T) {
 	})
 }
 
-func TestFlowOpenBothWaysOutlastsHalfCloseIdle(t *testing.T) {
+func TestFlowOpenBothWaysOutlastsHalfCloseTimeout(t *testing.T) {
 	dialled, target := loopbackPair(t)
 	env := testIdleEnv(t, dialled)
 	testRelay(t, env.client, target, "before")
 	select {
 	case <-env.done:
-		t.Fatalf("ServeFlow returned while both directions were open and silent, want HalfCloseIdle %v to leave such a flow alone", testIdle)
+		t.Fatalf("ServeFlow returned while both directions were open and silent, want HalfCloseTimeout %v to leave such a flow alone", testIdle)
 	case <-time.After(3*testIdle + testIdle/2):
 	}
 	testRelay(t, env.client, target, "after from the client")
 	testRelay(t, target, env.client, "after from the target")
 }
 
-func TestHandlerHalfCloseIdleDefaultsTo60Seconds(t *testing.T) {
+func TestHandlerHalfCloseTimeoutDefaultsTo60Seconds(t *testing.T) {
 	if got := (&Handler{}).halfCloseIdle(); got != 60*time.Second {
 		t.Fatalf("Handler{}.halfCloseIdle() = %v, want the 60s default", got)
 	}
-	if got := (&Handler{HalfCloseIdle: 3 * time.Second}).halfCloseIdle(); got != 3*time.Second {
-		t.Fatalf("Handler{HalfCloseIdle: 3s}.halfCloseIdle() = %v, want 3s", got)
+	if got := (&Handler{HalfCloseTimeout: 3 * time.Second}).halfCloseIdle(); got != 3*time.Second {
+		t.Fatalf("Handler{HalfCloseTimeout: 3s}.halfCloseIdle() = %v, want 3s", got)
 	}
 }
 
@@ -654,4 +654,42 @@ func BenchmarkTunnel(b *testing.B) {
 	b.StopTimer()
 	target.CloseWrite()
 	<-done
+}
+
+// A Handler without a DialContext dials the target itself, with the zero net.Dialer.
+func TestNilDialContextDialsWithZeroDialer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		io.Copy(conn, conn)
+	}()
+	accepted, client := loopbackPair(t)
+	f := flowtest.NewFlow("tcp", testClient, netip.MustParseAddrPort(ln.Addr().String()), accepted)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&Handler{}).ServeFlow(t.Context(), f)
+	}()
+	if _, err := client.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	client.SetReadDeadline(time.Now().Add(testWait))
+	got := make([]byte, 4)
+	if _, err := io.ReadFull(client, got); err != nil || string(got) != "ping" {
+		t.Fatalf("read %q, %v through a Handler without DialContext; want the target's echo of ping", got, err)
+	}
+	client.Close()
+	select {
+	case <-done:
+	case <-time.After(testWait):
+		t.Fatalf("ServeFlow did not return within %v of the client closing", testWait)
+	}
 }
