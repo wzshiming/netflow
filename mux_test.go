@@ -2,10 +2,13 @@ package netflow
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -360,5 +363,154 @@ func TestMuxRejectHandlerRefusesItsPatternWithinAWiderOne(t *testing.T) {
 	m.ServeFlow(t.Context(), other)
 	if other.rejected || len(served) != 1 || served[0] != "udp" {
 		t.Fatalf("udp flow to port 53: rejected %v, served by %q; want it served by the any-port handler", other.rejected, served)
+	}
+}
+
+// benchPrefixes returns n distinct IPv4 prefixes of /16 to /28, none of them holding 203.0.113.9.
+func benchPrefixes(n int) []netip.Prefix {
+	miss := netip.MustParseAddr("203.0.113.9")
+	rng := rand.New(rand.NewPCG(1, 2))
+	seen := make(map[netip.Prefix]bool, n)
+	prefixes := make([]netip.Prefix, 0, n)
+	for len(prefixes) < n {
+		var b [4]byte
+		binary.BigEndian.PutUint32(b[:], rng.Uint32())
+		p := netip.PrefixFrom(netip.AddrFrom4(b), 16+rng.IntN(13)).Masked()
+		if seen[p] || p.Contains(miss) {
+			continue
+		}
+		seen[p] = true
+		prefixes = append(prefixes, p)
+	}
+	return prefixes
+}
+
+// BenchmarkMuxServeFlow dispatches flows on a Mux of n prefixes: to targets within them, and to one within none.
+func BenchmarkMuxServeFlow(b *testing.B) {
+	for _, n := range []int{10, 1000, 10000} {
+		prefixes := benchPrefixes(n)
+		m := NewMux()
+		for _, p := range prefixes {
+			m.Handle("tcp", p.String(), HandlerFunc(func(context.Context, Flow) {}))
+		}
+		hits := make([]*testFlow, 64)
+		for i := range hits {
+			hits[i] = &testFlow{network: "tcp", target: netip.AddrPortFrom(prefixes[i*len(prefixes)/len(hits)].Addr(), 443)}
+		}
+		miss := testFlowTo("tcp", "203.0.113.9:443")
+		b.Run(fmt.Sprintf("prefixes=%d/hit", n), func(b *testing.B) {
+			for i := range b.N {
+				m.ServeFlow(b.Context(), hits[i%len(hits)])
+			}
+		})
+		b.Run(fmt.Sprintf("prefixes=%d/miss", n), func(b *testing.B) {
+			for range b.N {
+				m.ServeFlow(b.Context(), miss)
+			}
+		})
+	}
+}
+
+// BenchmarkMuxHandle registers n prefixes on a new Mux.
+func BenchmarkMuxHandle(b *testing.B) {
+	for _, n := range []int{10, 1000, 10000} {
+		patterns := make([]string, n)
+		for i, p := range benchPrefixes(n) {
+			patterns[i] = p.String()
+		}
+		h := HandlerFunc(func(context.Context, Flow) {})
+		b.Run(fmt.Sprintf("prefixes=%d", n), func(b *testing.B) {
+			for range b.N {
+				m := NewMux()
+				for _, p := range patterns {
+					m.Handle("tcp", p, h)
+				}
+			}
+		})
+	}
+}
+
+// muxOracle tells the handler of a flow as the doc of Mux does, from every route registered: the first, of the prefixes that hold the target's address, longest first, and the any-address layer after them, with a handler for the target's port or for any port.
+func muxOracle(routes map[muxRoute]int, network string, target netip.AddrPort) (handler int, ok bool) {
+	addr := target.Addr().Unmap()
+	var layers []netip.Prefix
+	for r := range routes {
+		if r.network == network && r.prefix.IsValid() && r.prefix.Contains(addr) && !slices.Contains(layers, r.prefix) {
+			layers = append(layers, r.prefix)
+		}
+	}
+	slices.SortFunc(layers, func(a, b netip.Prefix) int { return b.Bits() - a.Bits() })
+	for _, prefix := range append(layers, netip.Prefix{}) {
+		for _, port := range []uint16{target.Port(), 0} {
+			if h, ok := routes[muxRoute{network, prefix, port}]; ok {
+				return h, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func TestMuxDispatchesAsItsLayersTell(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 4))
+	// The addresses differ in a few bits only, so that the prefixes drawn hold one another and the targets.
+	addr := func() netip.Addr {
+		if rng.IntN(2) == 0 {
+			return netip.AddrFrom4([4]byte{10, byte(rng.IntN(2) << 7), byte(rng.IntN(4) << 6), byte(rng.IntN(4))})
+		}
+		return netip.AddrFrom16([16]byte{0: 0xfd, 1: byte(rng.IntN(2) << 7), 8: byte(rng.IntN(4) << 6), 15: byte(rng.IntN(4))})
+	}
+	ports := []uint16{0, 53, 80}
+	for range 200 {
+		m := NewMux()
+		routes := make(map[muxRoute]int)
+		var served int
+		for i := range 1 + rng.IntN(40) {
+			network := []string{"tcp", "udp", "icmp"}[rng.IntN(3)]
+			pattern := ""
+			if rng.IntN(8) != 0 {
+				a := addr()
+				pattern = netip.PrefixFrom(a, rng.IntN(a.BitLen()+1)).String()
+			}
+			if port := ports[rng.IntN(len(ports))]; port != 0 && network != "icmp" {
+				// Any address and a port is ":port".
+				pattern = strings.TrimPrefix(fmt.Sprintf("[%s]:%d", pattern, port), "[]")
+			}
+			prefix, port, err := parseMuxPattern(pattern)
+			if err != nil {
+				t.Fatalf("pattern %q: %v", pattern, err)
+			}
+			if _, registered := routes[muxRoute{network, prefix, port}]; registered {
+				continue
+			}
+			routes[muxRoute{network, prefix, port}] = i
+			m.Handle(network, pattern, HandlerFunc(func(context.Context, Flow) { served = i }))
+		}
+		for range 200 {
+			network := []string{"tcp", "udp", "icmp"}[rng.IntN(3)]
+			a := addr()
+			switch rng.IntN(8) {
+			case 0:
+				if a.Is4() {
+					a = netip.AddrFrom16(a.As16())
+				}
+			case 1:
+				if a.Is6() {
+					a = a.WithZone("eth0")
+				}
+			}
+			f := &testFlow{network: network, target: netip.AddrPortFrom(a, []uint16{53, 80, 443}[rng.IntN(3)])}
+			if network == "icmp" {
+				f.target = netip.AddrPortFrom(a, 0)
+			}
+			served = -1
+			m.ServeFlow(t.Context(), f)
+			want, ok := muxOracle(routes, network, f.target)
+			if !ok {
+				want = -1
+			}
+			if served != want || f.rejected != !ok {
+				t.Fatalf("%s flow to %v on a Mux of %v: served by handler %d, rejected %v; want handler %d, rejected %v", network, f.target, routes, served, f.rejected, want, !ok)
+			}
+		}
 	}
 }

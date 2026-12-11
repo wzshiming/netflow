@@ -28,8 +28,21 @@ type Mux struct {
 
 	mu       sync.RWMutex
 	handlers map[muxRoute]Handler
-	// layers holds each network's registered prefixes, longest first; the any-address layer, the zero Prefix, is not in it.
-	layers map[string][]netip.Prefix
+	// layers holds the registered prefixes of each network and family; the any-address layer, the zero Prefix, is not in it.
+	layers map[muxFamily]*muxLayers
+}
+
+// muxFamily is a network and one of its address families.
+type muxFamily struct {
+	network string
+	ipv6    bool
+}
+
+// muxLayers holds the prefixes of one muxFamily by their lengths: of each length one prefix at most holds a destination, so that its layers are found with a lookup per length, however many prefixes are registered.
+type muxLayers struct {
+	// lengths holds the lengths of the prefixes, longest first.
+	lengths  []int
+	prefixes map[netip.Prefix]struct{}
 }
 
 type muxRoute struct {
@@ -40,7 +53,7 @@ type muxRoute struct {
 
 // NewMux returns an empty Mux, which rejects every flow.
 func NewMux() *Mux {
-	return &Mux{handlers: make(map[muxRoute]Handler), layers: make(map[string][]netip.Prefix)}
+	return &Mux{handlers: make(map[muxRoute]Handler), layers: make(map[muxFamily]*muxLayers)}
 }
 
 // Handle registers h for the flows of network, "tcp", "udp" or "icmp", whose destination matches pattern.
@@ -66,13 +79,18 @@ func (m *Mux) Handle(network, pattern string, h Handler) {
 		panic(fmt.Sprintf("netflow: Mux.Handle of %s pattern %q registered twice", network, pattern))
 	}
 	m.handlers[route] = h
-	layers := m.layers[network]
-	if prefix.IsValid() && !slices.Contains(layers, prefix) {
-		i := slices.IndexFunc(layers, func(p netip.Prefix) bool { return p.Bits() < prefix.Bits() })
-		if i < 0 {
-			i = len(layers)
-		}
-		m.layers[network] = slices.Insert(layers, i, prefix)
+	if !prefix.IsValid() {
+		return
+	}
+	family := muxFamily{network, prefix.Addr().Is6()}
+	layers := m.layers[family]
+	if layers == nil {
+		layers = &muxLayers{prefixes: make(map[netip.Prefix]struct{})}
+		m.layers[family] = layers
+	}
+	layers.prefixes[prefix] = struct{}{}
+	if i, held := slices.BinarySearchFunc(layers.lengths, prefix.Bits(), func(length, bits int) int { return bits - length }); !held {
+		layers.lengths = slices.Insert(layers.lengths, i, prefix.Bits())
 	}
 }
 
@@ -151,8 +169,13 @@ func (m *Mux) handler(network string, target netip.AddrPort) Handler {
 	addr, port := target.Addr().Unmap(), target.Port()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	for _, prefix := range m.layers[network] {
-		if prefix.Contains(addr) {
+	// A prefix has no zone, so none holds an address that has one.
+	if layers := m.layers[muxFamily{network, addr.Is6()}]; layers != nil && addr.Zone() == "" {
+		for _, bits := range layers.lengths {
+			prefix, _ := addr.Prefix(bits)
+			if _, registered := layers.prefixes[prefix]; !registered {
+				continue
+			}
 			if h := m.layerHandler(network, prefix, port); h != nil {
 				return h
 			}
