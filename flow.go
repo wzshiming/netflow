@@ -31,8 +31,9 @@
 // The handlers that relay flows to their targets are in the packages
 // handler/tcp, handler/udp and handler/icmp; that of handler/dns answers DNS
 // queries, those of handler/http and handler/https serve flows with a handler
-// of net/http, and that of handler/tls answers the TLS handshakes of flows for
-// another handler to serve.
+// of net/http, that of handler/tls answers the TLS handshakes of flows for
+// another handler to serve, and that of handler/quic serves the QUIC
+// connections of UDP sessions.
 // Package flowlog logs flows, package tracker keeps the conns dialled for
 // them, and package flowtest provides doubles of flows to test a handler with.
 //
