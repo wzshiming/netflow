@@ -4,27 +4,28 @@ package defaultroute
 
 import (
 	"net"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
 // lookupInterface returns the interface holding the family's default route, or ErrNoDefaultRoute when there is none.
 func lookupInterface(ipv6 bool) (*net.Interface, error) {
-	family := winipcfg.AddressFamily(windows.AF_INET)
+	family := uint16(windows.AF_INET)
 	if ipv6 {
 		family = windows.AF_INET6
 	}
-	rows, err := winipcfg.GetIPForwardTable2(family)
-	if err != nil {
+	var table *windows.MibIpForwardTable2
+	if err := windows.GetIpForwardTable2(family, &table); err != nil {
 		return nil, err
 	}
+	defer windows.FreeMibTable(unsafe.Pointer(table))
 	var candidates []routeCandidate
-	for _, row := range rows {
+	for _, row := range table.Rows() {
 		if row.DestinationPrefix.PrefixLength != 0 {
 			continue
 		}
-		candidates = append(candidates, defaultRouteCandidate(row, family))
+		candidates = append(candidates, defaultRouteCandidate(&row, family))
 	}
 	index, err := pickDefaultRoute(candidates)
 	if err != nil {
@@ -34,18 +35,18 @@ func lookupInterface(ipv6 bool) (*net.Interface, error) {
 }
 
 // defaultRouteCandidate leaves the candidate down when its interface vanished between the table read and the lookups.
-func defaultRouteCandidate(row winipcfg.MibIPforwardRow2, family winipcfg.AddressFamily) routeCandidate {
+func defaultRouteCandidate(row *windows.MibIpForwardRow2, family uint16) routeCandidate {
 	c := routeCandidate{Index: int(row.InterfaceIndex), RouteMetric: row.Metric}
-	ifRow, err := row.InterfaceLUID.Interface()
-	if err != nil {
+	ifRow := windows.MibIfRow2{InterfaceLuid: row.InterfaceLuid}
+	if err := windows.GetIfEntry2Ex(windows.MibIfEntryNormal, &ifRow); err != nil {
 		return c
 	}
-	ipRow, err := row.InterfaceLUID.IPInterface(family)
-	if err != nil {
+	ipRow := windows.MibIpInterfaceRow{Family: family, InterfaceLuid: row.InterfaceLuid}
+	if err := windows.GetIpInterfaceEntry(&ipRow); err != nil {
 		return c
 	}
 	c.IfaceMetric = ipRow.Metric
-	c.Up = ifRow.OperStatus == winipcfg.IfOperStatusUp
-	c.Loopback = ifRow.Type == winipcfg.IfTypeSoftwareLoopback
+	c.Up = ifRow.OperStatus == windows.IfOperStatusUp
+	c.Loopback = ifRow.Type == windows.IF_TYPE_SOFTWARE_LOOPBACK
 	return c
 }
