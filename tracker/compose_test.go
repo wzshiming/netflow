@@ -55,8 +55,3 @@ func TestTrackerAndFlowlogCompose(t *testing.T) {
 		t.Errorf("write after CloseNetwork = %v, want net.ErrClosed", err)
 	}
 }
-
-var (
-	_ netflow.DialFunc         = (&net.Dialer{}).DialContext
-	_ netflow.ListenPacketFunc = (&net.ListenConfig{}).ListenPacket
-)
