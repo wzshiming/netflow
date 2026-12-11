@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wzshiming/netflow/internal/deadline"
 	"github.com/wzshiming/netflow/internal/evict"
 	"github.com/wzshiming/netflow/internal/positive"
 )
@@ -29,7 +30,7 @@ type Datagram struct {
 // Close and deadlines, and reads with Next.
 type Session struct {
 	queue        chan Datagram
-	readDeadline deadline
+	readDeadline deadline.Deadline
 	closed       chan struct{}
 	closeOnce    sync.Once
 	onClose      func()
@@ -46,11 +47,10 @@ func NewSession(queueLen int) *Session {
 
 func newSession(queueLen int, clock *atomic.Uint64, onClose func()) *Session {
 	return &Session{
-		queue:        make(chan Datagram, positive.Or(queueLen, DefaultQueueLen)),
-		readDeadline: newDeadline(),
-		closed:       make(chan struct{}),
-		onClose:      onClose,
-		clock:        clock,
+		queue:   make(chan Datagram, positive.Or(queueLen, DefaultQueueLen)),
+		closed:  make(chan struct{}),
+		onClose: onClose,
+		clock:   clock,
 	}
 }
 
@@ -78,7 +78,7 @@ func (s *Session) Next() (Datagram, error) {
 	default:
 	}
 	select {
-	case <-s.readDeadline.wait():
+	case <-s.readDeadline.Wait():
 		return Datagram{}, os.ErrDeadlineExceeded
 	default:
 	}
@@ -87,7 +87,7 @@ func (s *Session) Next() (Datagram, error) {
 		return d, nil
 	case <-s.closed:
 		return Datagram{}, net.ErrClosed
-	case <-s.readDeadline.wait():
+	case <-s.readDeadline.Wait():
 		return Datagram{}, os.ErrDeadlineExceeded
 	}
 }
@@ -117,7 +117,7 @@ func (s *Session) SetDeadline(t time.Time) error { return s.SetReadDeadline(t) }
 
 // SetReadDeadline sets the deadline of Next.
 func (s *Session) SetReadDeadline(t time.Time) error {
-	s.readDeadline.set(t)
+	s.readDeadline.Set(t)
 	return nil
 }
 
