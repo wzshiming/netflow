@@ -11,6 +11,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -395,4 +399,94 @@ func TestListenerSkipsAFlowThatCannotBeAccepted(t *testing.T) {
 	}
 	conn.Close()
 	env.wait(t, "its conn closing")
+}
+
+// copyCountingConn is a tcp flow's conn counting the copies made with its ReadFrom.
+type copyCountingConn struct {
+	*net.TCPConn
+	copies atomic.Int32
+}
+
+func (c *copyCountingConn) ReadFrom(r io.Reader) (int64, error) {
+	c.copies.Add(1)
+	return c.TCPConn.ReadFrom(r)
+}
+
+func TestListenerConnPassesTheCopiesOfAnHTTPServerOnToTheFlowsConn(t *testing.T) {
+	want := strings.Repeat("the contents of a file ", 4096)
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte(want), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := listenerHTTP(t, &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, file) })}, false)
+	accepted, client := listenerPair(t)
+	counting := &copyCountingConn{TCPConn: accepted}
+	go l.ServeFlow(t.Context(), flowtest.NewFlow("tcp", listenerClient, listenerTarget, counting))
+	if got := listenerGet(t, client, bufio.NewReader(client), "/"); got != want {
+		t.Fatalf("GET of a file of %d bytes returned %d bytes, want the file", len(want), len(got))
+	}
+	if counting.copies.Load() == 0 {
+		t.Fatal("the server sent the file without the ReadFrom of the flow's conn, want it copied with it")
+	}
+}
+
+func TestListenerConnCopiesWithTheFlowsConn(t *testing.T) {
+	l := netflow.NewListener()
+	defer l.Close()
+	env := listenerServe(t, l)
+	conn, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	to, ok := conn.(io.ReaderFrom)
+	if !ok {
+		t.Fatalf("Accept() of a tcp flow whose conn is a *net.TCPConn returned a %T, want an io.ReaderFrom", conn)
+	}
+	if n, err := to.ReadFrom(strings.NewReader("to the client")); n != 13 || err != nil {
+		t.Fatalf("ReadFrom = %d, %v, want 13 bytes written", n, err)
+	}
+	got := make([]byte, 13)
+	if _, err := io.ReadFull(env.client, got); err != nil || string(got) != "to the client" {
+		t.Fatalf("the client read %q, %v, want what ReadFrom was given", got, err)
+	}
+	from, ok := conn.(io.WriterTo)
+	if !ok {
+		t.Fatalf("Accept() of a tcp flow whose conn is a *net.TCPConn returned a %T, want an io.WriterTo", conn)
+	}
+	if _, err := env.client.Write([]byte("from the client")); err != nil {
+		t.Fatal(err)
+	}
+	env.client.CloseWrite()
+	var sent strings.Builder
+	if n, err := from.WriteTo(&sent); n != 15 || err != nil || sent.String() != "from the client" {
+		t.Fatalf("WriteTo = %d, %v, writing %q, want what the client sent", n, err, sent.String())
+	}
+	if _, ok := conn.(interface{ CloseWrite() error }); !ok {
+		t.Fatalf("Accept() of a tcp flow returned a %T without CloseWrite", conn)
+	}
+}
+
+// plainStreamConn is a tcp flow's conn that has CloseWrite and no ReadFrom, as that of a network stack in user space.
+type plainStreamConn struct{ net.Conn }
+
+func (plainStreamConn) CloseWrite() error { return nil }
+
+func TestListenerConnHasNoCopyTheFlowsConnHasNot(t *testing.T) {
+	l := netflow.NewListener()
+	defer l.Close()
+	served, client := net.Pipe()
+	defer client.Close()
+	go l.ServeFlow(t.Context(), flowtest.NewFlow("tcp", listenerClient, listenerTarget, plainStreamConn{served}))
+	conn, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, ok := conn.(io.ReaderFrom); ok {
+		t.Fatalf("Accept() of a tcp flow whose conn has no ReadFrom returned a %T with one, which a server would copy through with a buffer of its own", conn)
+	}
+	if _, ok := conn.(interface{ CloseWrite() error }); !ok {
+		t.Fatalf("Accept() of a tcp flow returned a %T without CloseWrite", conn)
+	}
 }
