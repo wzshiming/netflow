@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -369,5 +371,39 @@ func TestNilDialAndListenAreThoseOfTheStandardLibrary(t *testing.T) {
 	}
 	if got := captured.String(); !strings.Contains(got, "bogus 127.0.0.1:1") {
 		t.Fatalf("logged %q for the failed dial, want a line naming bogus 127.0.0.1:1", got)
+	}
+}
+
+func TestHandlerLogsToALoggerOfAnyKind(t *testing.T) {
+	var lines []string
+	logger := LoggerFunc(func(v ...any) {
+		if len(v) != 1 {
+			t.Errorf("Println with %d values %q, want the line alone", len(v), v)
+		}
+		lines = append(lines, fmt.Sprint(v...))
+	})
+	f := flowtest.NewFlow("icmp", netip.MustParseAddrPort("198.18.0.2:7"), netip.MustParseAddrPort("192.0.2.9:0"), nil)
+	Handler(netflow.RejectHandler(), logger).ServeFlow(t.Context(), f)
+	want := []string{"198.18.0.2 -> icmp 192.0.2.9", "198.18.0.2 -> icmp 192.0.2.9 rejected"}
+	if !slices.Equal(lines, want) {
+		t.Errorf("logged %q, want %q", lines, want)
+	}
+}
+
+func TestANilLoggerIsTheDefaultOne(t *testing.T) {
+	var captured bytes.Buffer
+	defer func(w io.Writer, flags int) {
+		log.SetOutput(w)
+		log.SetFlags(flags)
+	}(log.Writer(), log.Flags())
+	log.SetOutput(&captured)
+	log.SetFlags(0)
+	for _, logger := range []Logger{nil, (*log.Logger)(nil)} {
+		captured.Reset()
+		f := flowtest.NewFlow("icmp", netip.MustParseAddrPort("198.18.0.2:7"), netip.MustParseAddrPort("192.0.2.9:0"), nil)
+		Handler(netflow.RejectHandler(), logger).ServeFlow(t.Context(), f)
+		if want := "198.18.0.2 -> icmp 192.0.2.9 rejected\n"; !strings.HasSuffix(captured.String(), want) {
+			t.Errorf("Handler with logger %#v logged %q to log.Default, want it to end in %q", logger, captured.String(), want)
+		}
 	}
 }
