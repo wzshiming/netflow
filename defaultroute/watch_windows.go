@@ -2,18 +2,24 @@
 
 package defaultroute
 
-import "golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
+import "golang.org/x/sys/windows"
 
 // openRouteEvents registers for route and IP interface changes (NotifyRouteChange2 and NotifyIpInterfaceChange).
+// The hub opens it once per process, so the two callbacks made here are the only ones ever made.
 func openRouteEvents() (routeEvents, error) {
 	e := &windowsEvents{c: make(chan struct{}, 1)}
-	routes, err := winipcfg.RegisterRouteChangeCallback(func(winipcfg.MibNotificationType, *winipcfg.MibIPforwardRow2) { e.notify() })
-	if err != nil {
+	// The OS calls back as callback(callerContext, row, notificationType); only the call itself matters here.
+	cb := windows.NewCallback(func(_, _, _ uintptr) uintptr {
+		e.notify()
+		return 0
+	})
+	var routes, ifaces windows.Handle
+	if err := windows.NotifyRouteChange2(windows.AF_UNSPEC, cb, nil, false, &routes); err != nil {
 		return nil, err
 	}
-	// The process watches for as long as it runs, so the callbacks are unregistered only when the second fails to register.
-	if _, err := winipcfg.RegisterInterfaceChangeCallback(func(winipcfg.MibNotificationType, *winipcfg.MibIPInterfaceRow) { e.notify() }); err != nil {
-		routes.Unregister()
+	// The process watches for as long as it runs, so the registrations are cancelled only when the second fails.
+	if err := windows.NotifyIpInterfaceChange(windows.AF_UNSPEC, cb, nil, false, &ifaces); err != nil {
+		windows.CancelMibChangeNotify2(routes)
 		return nil, err
 	}
 	return e, nil
