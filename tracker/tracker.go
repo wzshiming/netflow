@@ -8,11 +8,12 @@ package tracker
 
 import (
 	"context"
-	"errors"
-	"io"
 	"net"
 	"net/netip"
 	"sync"
+
+	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/connwrap"
 )
 
 // A Tracker keeps the conns of the dial and listen functions it returns, each
@@ -31,24 +32,17 @@ type Tracker struct {
 
 type closer interface{ Close() error }
 
-var (
-	zeroDialer       net.Dialer
-	zeroListenConfig net.ListenConfig
-)
-
 // DialContext returns a function that dials with dial and has the Tracker keep
 // the conn it returns until that is closed. If dial is nil, the zero
 // [net.Dialer] dials.
-func (t *Tracker) DialContext(dial func(ctx context.Context, network, address string) (net.Conn, error)) func(ctx context.Context, network, address string) (net.Conn, error) {
-	if dial == nil {
-		dial = zeroDialer.DialContext
-	}
+func (t *Tracker) DialContext(dial netflow.DialFunc) netflow.DialFunc {
+	dial = connwrap.DialOrZero(dial)
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
 		if err != nil {
 			return nil, err
 		}
-		tc := &trackedConn{Conn: conn, t: t}
+		tc := &trackedConn{Conn: connwrap.Conn{Conn: conn}, t: t}
 		t.add(tc, isIPv6(conn.RemoteAddr()))
 		return tc, nil
 	}
@@ -57,10 +51,8 @@ func (t *Tracker) DialContext(dial func(ctx context.Context, network, address st
 // ListenPacket returns a function that opens a packet socket with listen and
 // has the Tracker keep it until it is closed. If listen is nil, the zero
 // [net.ListenConfig] listens.
-func (t *Tracker) ListenPacket(listen func(ctx context.Context, network, address string) (net.PacketConn, error)) func(ctx context.Context, network, address string) (net.PacketConn, error) {
-	if listen == nil {
-		listen = zeroListenConfig.ListenPacket
-	}
+func (t *Tracker) ListenPacket(listen netflow.ListenPacketFunc) netflow.ListenPacketFunc {
+	listen = connwrap.ListenPacketOrZero(listen)
 	return func(ctx context.Context, network, address string) (net.PacketConn, error) {
 		pc, err := listen(ctx, network, address)
 		if err != nil {
@@ -127,8 +119,9 @@ func isIPv6(addr net.Addr) bool {
 	return err == nil && ap.Addr().Unmap().Is6()
 }
 
+// trackedConn is a tracked conn, which passes all but its Close on to the conn it wraps.
 type trackedConn struct {
-	net.Conn
+	connwrap.Conn
 	t *Tracker
 }
 
@@ -136,23 +129,6 @@ func (c *trackedConn) Close() error {
 	c.t.remove(c)
 	return c.Conn.Close()
 }
-
-// CloseWrite passes a half-close on, which the TCP handler relays.
-func (c *trackedConn) CloseWrite() error {
-	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
-		return cw.CloseWrite()
-	}
-	return errors.ErrUnsupported
-}
-
-// ReadFrom writes what r reads with the ReadFrom of the conn, if it has one: io.Copy between two sockets then moves the bytes inside the kernel, with splice(2) on Linux.
-func (c *trackedConn) ReadFrom(r io.Reader) (int64, error) { return io.Copy(c.Conn, r) }
-
-// WriteTo writes what the conn reads to w with the WriteTo of the conn, if it has one, see ReadFrom.
-func (c *trackedConn) WriteTo(w io.Writer) (int64, error) { return io.Copy(w, c.Conn) }
-
-// RelayConn is the conn the trackedConn passes its reads, writes, deadlines and copies on to, which the relay of package handler/tcp looks for.
-func (c *trackedConn) RelayConn() net.Conn { return c.Conn }
 
 type trackedPacketConn struct {
 	net.PacketConn

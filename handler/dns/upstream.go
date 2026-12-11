@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wzshiming/netflow/internal/connwrap"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -122,9 +123,6 @@ func (h *Handler) run(address string, l *link) {
 	}
 }
 
-// zeroDialer dials for a Handler without a DialContext.
-var zeroDialer net.Dialer
-
 // dial dials the TCP conn on a goroutine of its own, so that neither the bound of IdleTimeout nor the end of ctx waits for a dialer that ignores its ctx; a conn that comes too late is closed.
 func (h *Handler) dial(ctx context.Context, address string) (net.Conn, error) {
 	bounded, cancel := context.WithCancel(ctx)
@@ -135,10 +133,7 @@ func (h *Handler) dial(ctx context.Context, address string) (net.Conn, error) {
 		conn net.Conn
 		err  error
 	}
-	dial := h.DialContext
-	if dial == nil {
-		dial = zeroDialer.DialContext
-	}
+	dial := connwrap.DialOrZero(h.DialContext)
 	done := make(chan result)
 	go func() {
 		// The conn keeps ctx, which a dialer may bind it to; only the wait for it is bounded.

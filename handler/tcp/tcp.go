@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/connwrap"
 	"github.com/wzshiming/netflow/internal/idle"
 )
 
@@ -53,7 +54,7 @@ type Handler struct {
 	// DialContext dials the target of a flow, with network "tcp". Its ctx
 	// carries the client of the flow, as [netflow.ClientAddr] returns it.
 	// If nil, the target is dialled with the zero [net.Dialer].
-	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
+	DialContext netflow.DialFunc
 
 	// HalfCloseTimeout is how long a flow may last without a byte in the
 	// direction a half-close left open. If zero, it is 60 seconds.
@@ -68,7 +69,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		f.Reject()
 		return
 	}
-	remote, err := h.dialContext()(netflow.WithClientAddr(ctx, net.TCPAddrFromAddrPort(f.Client())), "tcp", f.Target().String())
+	remote, err := connwrap.DialOrZero(h.DialContext)(netflow.WithClientAddr(ctx, net.TCPAddrFromAddrPort(f.Client())), "tcp", f.Target().String())
 	if err != nil {
 		f.Reject()
 		return
@@ -79,16 +80,6 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		return
 	}
 	tunnel(ctx, conn, remote, h.halfCloseIdle())
-}
-
-// zeroDialer dials for a Handler without a DialContext.
-var zeroDialer net.Dialer
-
-func (h *Handler) dialContext() func(ctx context.Context, network, address string) (net.Conn, error) {
-	if h.DialContext != nil {
-		return h.DialContext
-	}
-	return zeroDialer.DialContext
 }
 
 func (h *Handler) halfCloseIdle() time.Duration {

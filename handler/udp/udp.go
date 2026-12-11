@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/connwrap"
 	"github.com/wzshiming/netflow/internal/datagram"
 	"github.com/wzshiming/netflow/internal/idle"
 )
@@ -40,13 +41,13 @@ type Handler struct {
 	// datagram, which as that of any [io.Writer] may not keep the datagram
 	// past its return, each Read taken as one reply into a buffer that
 	// holds any datagram, 65535 bytes, and Close. It calls no other method.
-	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
+	DialContext netflow.DialFunc
 
 	// ListenPacket, if not nil, relays a session full cone: through one
 	// socket it opens, with network "udp4" or "udp6" by the family of the
 	// client, which sends the datagrams of the session to every target and
 	// delivers those it receives from any source.
-	ListenPacket func(ctx context.Context, network, address string) (net.PacketConn, error)
+	ListenPacket netflow.ListenPacketFunc
 
 	// IdleTimeout is how long a session may last without a datagram either
 	// way to any target, and how long a target dialled through DialContext
@@ -96,17 +97,11 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		h.serveCone(ctx, conn, f.Client())
 		return
 	}
-	dial := h.DialContext
-	if dial == nil {
-		dial = zeroDialer.DialContext
-	}
+	dial := connwrap.DialOrZero(h.DialContext)
 	relaySession(ctx, conn, h.idle(), h.queueLen(), h.maxTargets(), func(ctx context.Context, target string) (net.Conn, error) {
 		return dial(ctx, "udp", target)
 	})
 }
-
-// zeroDialer dials for a Handler with neither a DialContext nor a ListenPacket.
-var zeroDialer net.Dialer
 
 func (h *Handler) idle() time.Duration {
 	return cmp.Or(h.IdleTimeout, 60*time.Second)
