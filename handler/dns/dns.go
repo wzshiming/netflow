@@ -64,7 +64,7 @@ type Handler struct {
 	// carries the client of the flow the dial is for, as
 	// [netflow.ClientAddr] returns it. If nil, they are dialled with the
 	// zero [net.Dialer].
-	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
+	DialContext netflow.DialFunc
 
 	// Upstreams, if not empty, are the host:port addresses of the DNS
 	// servers mirrored, as one, for every query, whichever server the

@@ -16,6 +16,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/flowtest"
+	"github.com/wzshiming/netflow/internal/connwrap"
 )
 
 // testClient is the source of the flows served.
@@ -76,7 +77,7 @@ func (c *closeWriteConn) CloseWrite() error {
 
 func TestLogConnPassesCloseWriteToTheInnerConn(t *testing.T) {
 	inner := &closeWriteConn{}
-	cw, ok := any(&logConn{Conn: inner}).(interface{ CloseWrite() error })
+	cw, ok := any(&logConn{Conn: connwrap.Conn{Conn: inner}}).(interface{ CloseWrite() error })
 	if !ok {
 		t.Fatal("*logConn does not expose CloseWrite")
 	}
@@ -89,7 +90,7 @@ func TestLogConnCloseWriteIsUnsupportedWithoutTheInnerOne(t *testing.T) {
 	a, b := net.Pipe()
 	defer a.Close()
 	defer b.Close()
-	cw, ok := any(&logConn{Conn: a}).(interface{ CloseWrite() error })
+	cw, ok := any(&logConn{Conn: connwrap.Conn{Conn: a}}).(interface{ CloseWrite() error })
 	if !ok {
 		t.Fatal("*logConn does not expose CloseWrite")
 	}

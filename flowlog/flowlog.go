@@ -14,7 +14,6 @@ package flowlog
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -25,6 +24,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/connwrap"
 )
 
 // printer returns logger, or log.Default() for nil.
@@ -34,11 +34,6 @@ func printer(logger *log.Logger) *log.Logger {
 	}
 	return logger
 }
-
-var (
-	zeroDialer       net.Dialer
-	zeroListenConfig net.ListenConfig
-)
 
 // logFailure logs err as the failure of a dial or listen of network and address for the client ctx carries.
 func logFailure(ctx context.Context, logger *log.Logger, network, address string, err error) {
@@ -53,10 +48,8 @@ func logFailure(ctx context.Context, logger *log.Logger, network, address string
 // fails with logger, with the client it was for, which [netflow.ClientAddr]
 // returns for its ctx. If dial is nil, the zero [net.Dialer] dials; if logger
 // is nil, [log.Default] is used.
-func DialContext(dial func(ctx context.Context, network, address string) (net.Conn, error), logger *log.Logger) func(ctx context.Context, network, address string) (net.Conn, error) {
-	if dial == nil {
-		dial = zeroDialer.DialContext
-	}
+func DialContext(dial netflow.DialFunc, logger *log.Logger) netflow.DialFunc {
+	dial = connwrap.DialOrZero(dial)
 	logger = printer(logger)
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
@@ -71,10 +64,8 @@ func DialContext(dial func(ctx context.Context, network, address string) (net.Co
 // logs each listen that fails with logger, with the client it was for, which
 // [netflow.ClientAddr] returns for its ctx. If listen is nil, the zero
 // [net.ListenConfig] listens; if logger is nil, [log.Default] is used.
-func ListenPacket(listen func(ctx context.Context, network, address string) (net.PacketConn, error), logger *log.Logger) func(ctx context.Context, network, address string) (net.PacketConn, error) {
-	if listen == nil {
-		listen = zeroListenConfig.ListenPacket
-	}
+func ListenPacket(listen netflow.ListenPacketFunc, logger *log.Logger) netflow.ListenPacketFunc {
+	listen = connwrap.ListenPacketOrZero(listen)
 	logger = printer(logger)
 	return func(ctx context.Context, network, address string) (net.PacketConn, error) {
 		pc, err := listen(ctx, network, address)
@@ -127,7 +118,7 @@ func (f *logFlow) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	lc := &logConn{Conn: conn}
+	lc := &logConn{Conn: connwrap.Conn{Conn: conn}}
 	f.mu.Lock()
 	f.conn = lc
 	f.mu.Unlock()
@@ -150,9 +141,9 @@ func (f *logFlow) end() {
 		f.name, conn.read.Load(), conn.written.Load(), time.Since(f.start).Round(time.Millisecond))
 }
 
-// logConn is a flow's conn counting the bytes it carries, named as a conn to the target sees them: read is what the client was sent, written what it sent.
+// logConn is a flow's conn counting the bytes it carries, named as a conn to the target sees them: read is what the client was sent, written what it sent. It passes its half-closes on, and tells a relay the conn it wraps, as a [connwrap.Conn] does.
 type logConn struct {
-	net.Conn
+	connwrap.Conn
 	read, written atomic.Int64
 }
 
@@ -168,30 +159,19 @@ func (c *logConn) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// CloseWrite lets a handler half-close a TCP flow instead of closing both ends at the first EOF.
-func (c *logConn) CloseWrite() error {
-	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
-		return cw.CloseWrite()
-	}
-	return errors.ErrUnsupported
-}
-
-// ReadFrom writes what r reads to the client with the ReadFrom of the conn, if it has one: io.Copy between two sockets then moves the bytes inside the kernel, with splice(2) on Linux, and the count is added once the copy returns.
+// ReadFrom writes what r reads to the client as the ReadFrom of a [connwrap.Conn] does, in the kernel where it can, and the count is added once the copy returns.
 func (c *logConn) ReadFrom(r io.Reader) (int64, error) {
-	n, err := io.Copy(c.Conn, r)
+	n, err := c.Conn.ReadFrom(r)
 	c.read.Add(n)
 	return n, err
 }
 
-// WriteTo writes what the client sends to w with the WriteTo of the conn, if it has one, see ReadFrom.
+// WriteTo writes what the client sends to w, see ReadFrom.
 func (c *logConn) WriteTo(w io.Writer) (int64, error) {
-	n, err := io.Copy(w, c.Conn)
+	n, err := c.Conn.WriteTo(w)
 	c.written.Add(n)
 	return n, err
 }
-
-// RelayConn is the conn the logConn passes its reads, writes, deadlines and copies on to: a relay that knows it, as package handler/tcp does, may interrupt a copy of the logConn with a deadline where it may interrupt one of the conn.
-func (c *logConn) RelayConn() net.Conn { return c.Conn }
 
 // maxSeen is how many targets a logPacketConn remembers having logged.
 const maxSeen = 1024
