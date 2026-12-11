@@ -754,3 +754,22 @@ func closed(ch <-chan struct{}) bool {
 		return false
 	}
 }
+
+func TestQueueCopiesADatagramIntoAPooledBufferIfItHoldsIt(t *testing.T) {
+	for _, tc := range []struct {
+		size   int
+		pooled bool
+	}{{0, true}, {1, true}, {queuedSize, true}, {queuedSize + 1, false}, {65507, false}} {
+		read := udpRelayDatagram(tc.size, 'q')
+		q := queue(read)
+		// The session reads its next datagram into the buffer the queued one was read into.
+		clear(read)
+		if want := udpRelayDatagram(tc.size, 'q'); !bytes.Equal(q.data, want) {
+			t.Errorf("queue of a datagram of %d bytes holds %d bytes that differ from it once the buffer it was read into is reused", tc.size, len(q.data))
+		}
+		if pooled := q.buf != nil; pooled != tc.pooled {
+			t.Errorf("queue of a datagram of %d bytes: pooled buffer %v, want %v", tc.size, pooled, tc.pooled)
+		}
+		q.release()
+	}
+}

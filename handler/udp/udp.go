@@ -38,7 +38,7 @@ type Handler struct {
 // With ListenConfig set, it listens on one "udp4" or "udp6" socket, by the client's family, which sends the session's datagrams to their targets and returns every datagram it receives from its source; a failed listen ends the session.
 // Without ListenConfig, each target it sends to gets its own dialled conn, its datagrams relayed one for one and the replies sent back from that target; a failed dial or conn drops that target's datagrams until the next one dials again.
 // A session holds at most MaxTargets such targets, dropping the idlest for one more, and drops a target idle for Idle; a dropped target's conn is closed, a dial of it still under way has its ctx ended, and its next datagram dials again.
-// It uses such a dialled conn as a datagram conn: one Write per datagram, each Read taken as one reply into a buffer that holds any datagram, 65535 bytes, and Close; it calls no other method.
+// It uses such a dialled conn as a datagram conn: one Write per datagram, which as that of any io.Writer may not keep the datagram past its return, each Read taken as one reply into a buffer that holds any datagram, 65535 bytes, and Close; it calls no other method.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if f.Network() != "udp" {
 		f.Reject()
@@ -172,9 +172,37 @@ type sessionRelay struct {
 	workers sync.WaitGroup
 }
 
+// queuedSize is the most bytes of a datagram that is queued in a pooled buffer: more than a datagram of any usual MTU takes.
+const queuedSize = 2048
+
+var queuedPool = sync.Pool{New: func() any { return new([queuedSize]byte) }}
+
+// queued is a datagram queued for its target.
+type queued struct {
+	data []byte
+	// buf is the pooled buffer that holds data, nil for a datagram too long for one.
+	buf *[queuedSize]byte
+}
+
+// queue returns a copy of datagram to queue.
+func queue(datagram []byte) queued {
+	if len(datagram) > queuedSize {
+		return queued{data: bytes.Clone(datagram)}
+	}
+	buf := queuedPool.Get().(*[queuedSize]byte)
+	return queued{data: buf[:copy(buf[:], datagram)], buf: buf}
+}
+
+// release gives the buffer of q back, once nothing reads its data any more.
+func (q queued) release() {
+	if q.buf != nil {
+		queuedPool.Put(q.buf)
+	}
+}
+
 // sessionTarget is one target of a session: the datagrams queued for it and, once dialled, its remote.
 type sessionTarget struct {
-	queue chan []byte
+	queue chan queued
 	// ctx ends when the target is dropped; remote and closed are guarded by sessionRelay.mu.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -202,9 +230,11 @@ func (s *sessionRelay) relayQueries() {
 		if tg == nil {
 			return
 		}
+		datagram := queue(buf[:n])
 		select {
-		case tg.queue <- bytes.Clone(buf[:n]):
+		case tg.queue <- datagram:
 		default:
+			datagram.release()
 		}
 	}
 }
@@ -235,7 +265,7 @@ func (s *sessionRelay) target(addr netip.AddrPort) *sessionTarget {
 		evicted.close()
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	tg := &sessionTarget{queue: make(chan []byte, s.queueLen), ctx: ctx, cancel: cancel}
+	tg := &sessionTarget{queue: make(chan queued, s.queueLen), ctx: ctx, cancel: cancel}
 	tg.active.Store(s.clock.Add(1))
 	tg.touchIdle, tg.stopIdle = idle.After(s.idleFor, func() { s.drop(addr, tg) })
 	s.targets[addr] = tg
@@ -258,7 +288,9 @@ func (s *sessionRelay) relayTarget(addr netip.AddrPort, tg *sessionTarget) {
 	for {
 		select {
 		case datagram := <-tg.queue:
-			if _, err := remote.Write(datagram); err != nil {
+			_, err := remote.Write(datagram.data)
+			datagram.release()
+			if err != nil {
 				s.drop(addr, tg)
 				return
 			}
