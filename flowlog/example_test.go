@@ -30,17 +30,18 @@ func ExampleHandler() {
 	// 192.168.1.2:40000 -> udp 93.184.216.34:443 rejected
 }
 
-// A Dialer logs each dial that fails, with the client it was for.
-func ExampleDialer() {
-	d := &flowlog.Dialer{
-		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-			return nil, errors.New("network is unreachable")
-		},
-		Logger: log.New(os.Stdout, "", 0),
+// The function DialContext returns logs each dial that fails, with the client
+// it was for.
+func ExampleDialContext() {
+	unreachable := func(ctx context.Context, network, address string) (net.Conn, error) {
+		return nil, errors.New("network is unreachable")
 	}
+	logger := log.New(os.Stdout, "", 0)
 
 	mux := netflow.NewServeMux()
-	mux.Handle("tcp", "", &tcp.Handler{DialContext: d.DialContext})
+	mux.Handle("tcp", "", &tcp.Handler{
+		DialContext: flowlog.DialContext(unreachable, logger),
+	})
 
 	f := flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.168.1.2:40000"), netip.MustParseAddrPort("93.184.216.34:443"), nil)
 	mux.ServeFlow(context.Background(), f)

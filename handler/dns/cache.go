@@ -134,7 +134,7 @@ func lifetime(reply []byte, id uint16, q question) time.Duration {
 	return 0
 }
 
-// cache keeps replies of the upstreams of one Server, for all its sessions, to answer later DNS queries with; its zero value is ready to use.
+// cache keeps replies of the upstreams of one Handler, for all its sessions, to answer later DNS queries with; its zero value is ready to use.
 type cache struct {
 	// size is the most entries kept: 0 means 4096, a negative size none.
 	size int

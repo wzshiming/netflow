@@ -29,20 +29,21 @@ func (n testNet) ListenPacket(ctx context.Context, network, address string) (net
 	return (&net.ListenConfig{}).ListenPacket(ctx, network, address)
 }
 
-func TestDialerClosesOnlyTheChangedFamily(t *testing.T) {
-	tr := &Dialer{Dial: testNet{t}.DialContext, Listen: testNet{t}.ListenPacket}
+func TestTrackerClosesOnlyTheChangedNetwork(t *testing.T) {
+	tr := &Tracker{}
+	dial, listen := tr.DialContext(testNet{t}.DialContext), tr.ListenPacket(testNet{t}.ListenPacket)
 	ctx := t.Context()
-	tcp4, err := tr.DialContext(ctx, "tcp4", "127.0.0.1:0")
+	tcp4, err := dial(ctx, "tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tcp4.Close()
-	udp4, err := tr.ListenPacket(ctx, "udp4", "127.0.0.1:0")
+	udp4, err := listen(ctx, "udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer udp4.Close()
-	udp6, err := tr.ListenPacket(ctx, "udp6", "[::1]:0")
+	udp6, err := listen(ctx, "udp6", "[::1]:0")
 	if err != nil {
 		t.Skipf("no IPv6 loopback: %v", err)
 	}
@@ -69,26 +70,28 @@ func TestDialerClosesOnlyTheChangedFamily(t *testing.T) {
 	}
 }
 
-func TestDialerForgetsConnsClosedByTheirHandler(t *testing.T) {
-	tr := &Dialer{Dial: testNet{t}.DialContext, Listen: testNet{t}.ListenPacket}
-	conn, err := tr.DialContext(t.Context(), "tcp4", "127.0.0.1:0")
+func TestTrackerForgetsConnsClosedByTheirHandler(t *testing.T) {
+	tr := &Tracker{}
+	dial, listen := tr.DialContext(testNet{t}.DialContext), tr.ListenPacket(testNet{t}.ListenPacket)
+	conn, err := dial(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pc, err := tr.ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
+	pc, err := listen(t.Context(), "udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
 	pc.Close()
 	if n := len(tr.conns); n != 0 {
-		t.Errorf("Dialer holds %d conns after both were closed, want 0", n)
+		t.Errorf("Tracker holds %d conns after both were closed, want 0", n)
 	}
 }
 
 func TestConnPassesHalfCloseOn(t *testing.T) {
-	tr := &Dialer{Dial: testNet{t}.DialContext}
-	conn, err := tr.DialContext(t.Context(), "tcp4", "127.0.0.1:0")
+	tr := &Tracker{}
+	dial := tr.DialContext(testNet{t}.DialContext)
+	conn, err := dial(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +123,9 @@ func TestIsIPv6(t *testing.T) {
 }
 
 func TestConnPassesTheDialledConnOnForACopy(t *testing.T) {
-	tr := &Dialer{Dial: testNet{t}.DialContext}
-	conn, err := tr.DialContext(t.Context(), "tcp4", "127.0.0.1:0")
+	tr := &Tracker{}
+	dial := tr.DialContext(testNet{t}.DialContext)
+	conn, err := dial(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,32 +145,34 @@ func TestConnPassesTheDialledConnOnForACopy(t *testing.T) {
 	}
 }
 
-// The zero Dialer dials and listens with the zero net.Dialer and net.ListenConfig, and keeps their conns as any other.
-func TestZeroDialerDialsAndListens(t *testing.T) {
+// A nil dial and a nil listen are those of the zero net.Dialer and net.ListenConfig, whose conns the Tracker keeps as any other.
+func TestNilDialAndListenAreThoseOfTheStandardLibrary(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	var tr Dialer
-	conn, err := tr.DialContext(t.Context(), "tcp4", ln.Addr().String())
+	var tr Tracker
+	dial, listen := tr.DialContext(nil), tr.ListenPacket(nil)
+	conn, err := dial(t.Context(), "tcp4", ln.Addr().String())
 	if err != nil {
-		t.Fatalf("DialContext of the zero Dialer = %v", err)
+		t.Fatalf("the function of DialContext(nil) = %v", err)
 	}
 	defer conn.Close()
-	pc, err := tr.ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
+	pc, err := listen(t.Context(), "udp4", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("ListenPacket of the zero Dialer = %v", err)
+		t.Fatalf("the function of ListenPacket(nil) = %v", err)
 	}
 	defer pc.Close()
 	if n := len(tr.conns); n != 2 {
-		t.Fatalf("the zero Dialer holds %d conns after a dial and a listen, want 2", n)
+		t.Fatalf("the zero Tracker holds %d conns after a dial and a listen, want 2", n)
 	}
 }
 
 func TestCloseNetworkRejectsOtherNetworks(t *testing.T) {
-	tr := &Dialer{Dial: testNet{t}.DialContext}
-	conn, err := tr.DialContext(t.Context(), "tcp4", "127.0.0.1:0")
+	tr := &Tracker{}
+	dial := tr.DialContext(testNet{t}.DialContext)
+	conn, err := dial(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +198,7 @@ func (c *countCloser) Close() error {
 
 // CloseNetwork closes the conns of its network and no other, also on a machine without IPv6.
 func TestCloseNetworkClosesTheConnsOfItsNetworkAlone(t *testing.T) {
-	var tr Dialer
+	var tr Tracker
 	v4, v6 := &countCloser{}, &countCloser{}
 	tr.add(v4, false)
 	tr.add(v6, true)

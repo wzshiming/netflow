@@ -19,7 +19,7 @@ const (
 // A DNS query, as queryID tells, is answered from the cache if a reply kept there answers it, fresh or stale, and else by upstream, whose reply the cache then keeps; of the clients asking the same at once one asks upstream and the others wait for its reply.
 // refresh, if not nil, is for the caller to call once the client has the reply, a stale one: it asks upstream for the reply to take its place, within ctx.
 // Any other request is refused.
-func (srv *Server) answer(ctx context.Context, upstream string, servers []string, message []byte) (reply []byte, refresh func()) {
+func (h *Handler) answer(ctx context.Context, upstream string, servers []string, message []byte) (reply []byte, refresh func()) {
 	if len(message) < 12 || message[2]&0x80 != 0 {
 		return nil, nil
 	}
@@ -32,7 +32,7 @@ func (srv *Server) answer(ctx context.Context, upstream string, servers []string
 	case k.typ == typeAXFR || k.typ == typeIXFR:
 		return failure(ctx, message, dnsmessage.RCodeRefused, k.edns), nil
 	}
-	c := srv.answers()
+	c := h.answers()
 	if reply, ok := c.get(upstream, k, message); ok {
 		return reply, nil
 	}
@@ -40,13 +40,13 @@ func (srv *Server) answer(ctx context.Context, upstream string, servers []string
 		if !due {
 			return reply, nil
 		}
-		return reply, func() { srv.ask(ctx, upstream, servers, id, k, message) }
+		return reply, func() { h.ask(ctx, upstream, servers, id, k, message) }
 	}
 	if c.limit() > 0 {
 		at := origin{upstream, k}
-		landed, lead := srv.fly(at)
+		landed, lead := h.fly(at)
 		if lead {
-			defer srv.land(at)
+			defer h.land(at)
 		} else {
 			select {
 			case <-landed:
@@ -59,7 +59,7 @@ func (srv *Server) answer(ctx context.Context, upstream string, servers []string
 			}
 		}
 	}
-	reply, err := srv.ask(ctx, upstream, servers, id, k, message)
+	reply, err := h.ask(ctx, upstream, servers, id, k, message)
 	if err != nil {
 		return failure(ctx, message, dnsmessage.RCodeServerFailure, k.edns), nil
 	}
@@ -68,26 +68,26 @@ func (srv *Server) answer(ctx context.Context, upstream string, servers []string
 
 // ask returns what upstream, whose servers are at servers, replies to query, a DNS query of id and key k, within IdleTimeout and ctx, and has the cache keep it; a reply that fails, as one the cache cannot keep, leaves the reply kept before in its place.
 // It asks the servers in turn until one answers other than SERVFAIL, each within an even share of the time left, and returns the reply of the last one that gave any.
-func (srv *Server) ask(ctx context.Context, upstream string, servers []string, id uint16, k key, query []byte) ([]byte, error) {
+func (h *Handler) ask(ctx context.Context, upstream string, servers []string, id uint16, k key, query []byte) ([]byte, error) {
 	flow := ctx
-	ctx, cancel := context.WithTimeout(ctx, srv.idle())
+	ctx, cancel := context.WithTimeout(ctx, h.idle())
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	var reply []byte
 	var err error
-	servers = srv.order(servers)
+	servers = h.order(servers)
 	for i, server := range servers {
 		share, done := ctx, context.CancelFunc(func() {})
 		if left := len(servers) - i; left > 1 {
 			share, done = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(left))
 		}
 		var got []byte
-		got, err = srv.exchange(share, server, query)
+		got, err = h.exchange(share, server, query)
 		done()
 		if flow.Err() != nil {
 			return nil, flow.Err()
 		}
-		srv.mark(server, err != nil)
+		h.mark(server, err != nil)
 		if err != nil {
 			continue
 		}
@@ -99,23 +99,23 @@ func (srv *Server) ask(ctx context.Context, upstream string, servers []string, i
 	if reply == nil {
 		return nil, err
 	}
-	srv.answers().put(upstream, k, reply, lifetime(reply, id, k.question))
+	h.answers().put(upstream, k, reply, lifetime(reply, id, k.question))
 	return reply, nil
 }
 
 // order returns servers with those that failed to answer within FailTimeout after the others.
-func (srv *Server) order(servers []string) []string {
+func (h *Handler) order(servers []string) []string {
 	if len(servers) < 2 {
 		return servers
 	}
 	now := time.Now()
-	failedFor := cmp.Or(srv.FailTimeout, 30*time.Second)
-	srv.mu.Lock()
-	defer srv.mu.Unlock()
+	failedFor := cmp.Or(h.FailTimeout, 30*time.Second)
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	ordered := make([]string, 0, len(servers))
 	var last []string
 	for _, server := range servers {
-		if at, ok := srv.failed[server]; ok && now.Sub(at) < failedFor {
+		if at, ok := h.failed[server]; ok && now.Sub(at) < failedFor {
 			last = append(last, server)
 		} else {
 			ordered = append(ordered, server)
@@ -125,39 +125,39 @@ func (srv *Server) order(servers []string) []string {
 }
 
 // mark notes that server failed to answer just now, or that it answered.
-func (srv *Server) mark(server string, failed bool) {
-	srv.mu.Lock()
-	defer srv.mu.Unlock()
+func (h *Handler) mark(server string, failed bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if !failed {
-		delete(srv.failed, server)
+		delete(h.failed, server)
 		return
 	}
-	if srv.failed == nil {
-		srv.failed = make(map[string]time.Time)
+	if h.failed == nil {
+		h.failed = make(map[string]time.Time)
 	}
-	srv.failed[server] = time.Now()
+	h.failed[server] = time.Now()
 }
 
 // fly tells whether the caller is the one to ask upstream what at asks, and must land it then, or else gives the channel closed once the one asking has landed.
-func (srv *Server) fly(at origin) (landed <-chan struct{}, lead bool) {
-	srv.mu.Lock()
-	defer srv.mu.Unlock()
-	if flight, ok := srv.flights[at]; ok {
+func (h *Handler) fly(at origin) (landed <-chan struct{}, lead bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if flight, ok := h.flights[at]; ok {
 		return flight, false
 	}
-	if srv.flights == nil {
-		srv.flights = make(map[origin]chan struct{})
+	if h.flights == nil {
+		h.flights = make(map[origin]chan struct{})
 	}
-	srv.flights[at] = make(chan struct{})
+	h.flights[at] = make(chan struct{})
 	return nil, true
 }
 
 // land wakes the clients waiting for the reply to what at asks.
-func (srv *Server) land(at origin) {
-	srv.mu.Lock()
-	flight := srv.flights[at]
-	delete(srv.flights, at)
-	srv.mu.Unlock()
+func (h *Handler) land(at origin) {
+	h.mu.Lock()
+	flight := h.flights[at]
+	delete(h.flights, at)
+	h.mu.Unlock()
 	close(flight)
 }
 

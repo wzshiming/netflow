@@ -35,37 +35,37 @@ type link struct {
 }
 
 // exchange sends query to the upstream at address and returns its reply, within ctx; a query that a failed conn left unanswered is sent once more on a new one.
-func (srv *Server) exchange(ctx context.Context, address string, query []byte) ([]byte, error) {
+func (h *Handler) exchange(ctx context.Context, address string, query []byte) ([]byte, error) {
 	for again := true; ; again = false {
-		l, err := srv.connect(ctx, address)
+		l, err := h.connect(ctx, address)
 		if err != nil {
 			return nil, err
 		}
-		reply, err := l.roundTrip(ctx, query, srv.idle())
+		reply, err := l.roundTrip(ctx, query, h.idle())
 		if err == nil {
 			return reply, nil
 		}
 		if !again || ctx.Err() != nil {
 			return nil, err
 		}
-		srv.drop(address, l)
+		h.drop(address, l)
 	}
 }
 
-// connect returns the link to address once its dial is back, starting one if srv has none: the dial gets the values of ctx but outlasts it, as other flows wait for it too.
-func (srv *Server) connect(ctx context.Context, address string) (*link, error) {
-	srv.mu.Lock()
-	l := srv.links[address]
+// connect returns the link to address once its dial is back, starting one if h has none: the dial gets the values of ctx but outlasts it, as other flows wait for it too.
+func (h *Handler) connect(ctx context.Context, address string) (*link, error) {
+	h.mu.Lock()
+	l := h.links[address]
 	if l == nil {
 		l = &link{dialled: make(chan struct{}), pending: make(map[uint16]chan []byte), down: make(chan struct{})}
 		l.ctx, l.cancel = context.WithCancel(context.WithoutCancel(ctx))
-		if srv.links == nil {
-			srv.links = make(map[string]*link)
+		if h.links == nil {
+			h.links = make(map[string]*link)
 		}
-		srv.links[address] = l
-		go srv.run(address, l)
+		h.links[address] = l
+		go h.run(address, l)
 	}
-	srv.mu.Unlock()
+	h.mu.Unlock()
 	select {
 	case <-l.dialled:
 		return l, l.err
@@ -75,20 +75,20 @@ func (srv *Server) connect(ctx context.Context, address string) (*link, error) {
 }
 
 // drop has the next message to address dial anew, if l is still the link there.
-func (srv *Server) drop(address string, l *link) {
-	srv.mu.Lock()
-	if srv.links[address] == l {
-		delete(srv.links, address)
+func (h *Handler) drop(address string, l *link) {
+	h.mu.Lock()
+	if h.links[address] == l {
+		delete(h.links, address)
 	}
-	srv.mu.Unlock()
+	h.mu.Unlock()
 }
 
 // run dials l, giving the dial IdleTimeout to come back, and hands each message read from its conn to the one awaiting it, until the conn fails or l ends; it then drops l and fails what it left unanswered.
-func (srv *Server) run(address string, l *link) {
+func (h *Handler) run(address string, l *link) {
 	defer l.cancel()
-	l.conn, l.err = srv.dial(l.ctx, address)
+	l.conn, l.err = h.dial(l.ctx, address)
 	if l.err != nil {
-		srv.drop(address, l)
+		h.drop(address, l)
 		close(l.dialled)
 		return
 	}
@@ -97,7 +97,7 @@ func (srv *Server) run(address string, l *link) {
 	defer stop()
 	defer l.conn.Close()
 	defer func() {
-		srv.drop(address, l)
+		h.drop(address, l)
 		l.mu.Lock()
 		l.failed = true
 		close(l.down)
@@ -122,20 +122,20 @@ func (srv *Server) run(address string, l *link) {
 	}
 }
 
-// zeroDialer dials for a Server without a DialContext.
+// zeroDialer dials for a Handler without a DialContext.
 var zeroDialer net.Dialer
 
 // dial dials the TCP conn on a goroutine of its own, so that neither the bound of IdleTimeout nor the end of ctx waits for a dialer that ignores its ctx; a conn that comes too late is closed.
-func (srv *Server) dial(ctx context.Context, address string) (net.Conn, error) {
+func (h *Handler) dial(ctx context.Context, address string) (net.Conn, error) {
 	bounded, cancel := context.WithCancel(ctx)
 	defer cancel()
-	bound := time.AfterFunc(srv.idle(), cancel)
+	bound := time.AfterFunc(h.idle(), cancel)
 	defer bound.Stop()
 	type result struct {
 		conn net.Conn
 		err  error
 	}
-	dial := srv.DialContext
+	dial := h.DialContext
 	if dial == nil {
 		dial = zeroDialer.DialContext
 	}

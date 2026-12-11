@@ -1,12 +1,14 @@
 // Package flowlog logs the flows a [netflow.Handler] serves, and the dials and
 // listens that fail for them.
 //
-// Wrap a handler, usually the [netflow.ServeMux], with [Handler], and have the
-// handlers dial and listen through a [Dialer]:
+// Wrap a handler, usually the [netflow.ServeMux], with [Handler], and the
+// functions the handlers dial and listen with in [DialContext] and
+// [ListenPacket]:
 //
-//	d := &flowlog.Dialer{}
 //	mux := netflow.NewServeMux()
-//	mux.Handle("tcp", "", &tcp.Handler{DialContext: d.DialContext})
+//	mux.Handle("tcp", "", &tcp.Handler{
+//		DialContext: flowlog.DialContext(d.DialContext, nil),
+//	})
 //	h := flowlog.Handler(mux, nil)
 package flowlog
 
@@ -33,27 +35,6 @@ func printer(logger *log.Logger) *log.Logger {
 	return logger
 }
 
-// A Dialer dials and listens for the handlers, logging each dial and listen
-// that fails with the client it was for, which [netflow.ClientAddr] returns for
-// its ctx. Its DialContext and ListenPacket methods are what a handler dials
-// and listens with.
-//
-// The zero value dials and listens with the zero [net.Dialer] and
-// [net.ListenConfig], and logs with [log.Default].
-type Dialer struct {
-	// Dial dials the conns. If nil, they are dialled with the zero
-	// [net.Dialer].
-	Dial func(ctx context.Context, network, address string) (net.Conn, error)
-
-	// Listen opens the packet sockets. If nil, they are opened with the
-	// zero [net.ListenConfig].
-	Listen func(ctx context.Context, network, address string) (net.PacketConn, error)
-
-	// Logger is the logger the failures are logged with. If nil,
-	// [log.Default] is used.
-	Logger *log.Logger
-}
-
 var (
 	zeroDialer       net.Dialer
 	zeroListenConfig net.ListenConfig
@@ -65,35 +46,43 @@ func logFailure(ctx context.Context, logger *log.Logger, network, address string
 	if addr := netflow.ClientAddr(ctx); addr != nil {
 		client = addr.String()
 	}
-	printer(logger).Printf("%s -> %s %s: %v", client, network, address, err)
+	logger.Printf("%s -> %s %s: %v", client, network, address, err)
 }
 
-// DialContext dials address on network with Dial, logging the dial if it
-// fails.
-func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	dial := d.Dial
+// DialContext returns a function that dials with dial and logs each dial that
+// fails with logger, with the client it was for, which [netflow.ClientAddr]
+// returns for its ctx. If dial is nil, the zero [net.Dialer] dials; if logger
+// is nil, [log.Default] is used.
+func DialContext(dial func(ctx context.Context, network, address string) (net.Conn, error), logger *log.Logger) func(ctx context.Context, network, address string) (net.Conn, error) {
 	if dial == nil {
 		dial = zeroDialer.DialContext
 	}
-	conn, err := dial(ctx, network, address)
-	if err != nil {
-		logFailure(ctx, d.Logger, network, address, err)
+	logger = printer(logger)
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			logFailure(ctx, logger, network, address, err)
+		}
+		return conn, err
 	}
-	return conn, err
 }
 
-// ListenPacket opens a packet socket at address on network with Listen,
-// logging the listen if it fails.
-func (d *Dialer) ListenPacket(ctx context.Context, network, address string) (net.PacketConn, error) {
-	listen := d.Listen
+// ListenPacket returns a function that opens a packet socket with listen and
+// logs each listen that fails with logger, with the client it was for, which
+// [netflow.ClientAddr] returns for its ctx. If listen is nil, the zero
+// [net.ListenConfig] listens; if logger is nil, [log.Default] is used.
+func ListenPacket(listen func(ctx context.Context, network, address string) (net.PacketConn, error), logger *log.Logger) func(ctx context.Context, network, address string) (net.PacketConn, error) {
 	if listen == nil {
 		listen = zeroListenConfig.ListenPacket
 	}
-	pc, err := listen(ctx, network, address)
-	if err != nil {
-		logFailure(ctx, d.Logger, network, address, err)
+	logger = printer(logger)
+	return func(ctx context.Context, network, address string) (net.PacketConn, error) {
+		pc, err := listen(ctx, network, address)
+		if err != nil {
+			logFailure(ctx, logger, network, address, err)
+		}
+		return pc, err
 	}
-	return pc, err
 }
 
 // Handler returns a handler that serves each flow with next and logs it with

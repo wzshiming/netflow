@@ -1,18 +1,15 @@
-// Package dns provides a mirror DNS server: it answers the DNS queries of the
-// conns it serves, over UDP and over TCP, with what the upstream DNS server
-// answers. It asks the upstream over TCP, so that DNS keeps working through a
-// proxy that only carries TCP, and keeps the replies to answer later queries
-// itself, also while the upstream is down.
+// Package dns provides a [netflow.Handler] that is a mirror DNS server: it
+// answers the DNS queries of the flows it serves, over UDP and over TCP, with
+// what the upstream DNS server answers. It asks the upstream over TCP, so that
+// DNS keeps working through a proxy that only carries TCP, and keeps the
+// replies to answer later queries itself, also while the upstream is down.
 //
-// A [Server] serves the conns of a [net.Listener], which a [netflow.Listener]
-// registered on a [netflow.ServeMux] for both networks at the DNS port gives
-// it; the package registers nothing itself:
+// Register a [Handler] on a [netflow.ServeMux] for both networks at the DNS
+// port; the package registers nothing itself:
 //
-//	l := netflow.NewListener()
-//	mux.Handle("udp", ":53", l)
-//	mux.Handle("tcp", ":53", l)
-//	srv := &dns.Server{}
-//	go srv.Serve(l)
+//	h := &dns.Handler{}
+//	mux.Handle("udp", ":53", h)
+//	mux.Handle("tcp", ":53", h)
 package dns
 
 import (
@@ -30,13 +27,15 @@ import (
 	"github.com/wzshiming/netflow/internal/idle"
 )
 
-// A Server serves a UDP session or a TCP conn as a DNS server that mirrors its
-// upstream: every DNS query a client sends gets the answer of the upstream,
-// which is the servers of Upstreams or else the server the client addressed,
-// asked over TCP conns, dialled through DialContext, that all the conns served
-// share.
+var _ netflow.Handler = (*Handler)(nil)
+
+// A Handler serves a UDP session or a TCP connection as a DNS server that
+// mirrors its upstream: every DNS query a client sends gets the answer of the
+// upstream, which is the servers of Upstreams or else the server the client
+// addressed, asked over TCP conns, dialled through DialContext, that all the
+// flows served share. It rejects the flows of other networks.
 //
-// The replies are kept in a cache all the conns served share, and a query a
+// The replies are kept in a cache all the flows served share, and a query a
 // kept reply answers is answered from it at once: within the lifetime the TTLs
 // of the reply give it without asking upstream, and for MaxStale after with
 // TTLs of 0, the upstream then being asked for a new reply once the client has
@@ -57,12 +56,12 @@ import (
 // takes more than one reply, with REFUSED, another opcode with NOTIMP, and a
 // query of not exactly one question, or that does not parse, with FORMERR.
 //
-// The zero value is a Server that mirrors each server its clients address,
-// dialled with the zero [net.Dialer]. A Server must not be copied after first
+// The zero value is a Handler that mirrors each server its clients address,
+// dialled with the zero [net.Dialer]. A Handler must not be copied after first
 // use.
-type Server struct {
+type Handler struct {
 	// DialContext dials the upstream servers, with network "tcp". Its ctx
-	// carries the client of the conn the dial is for, as
+	// carries the client of the flow the dial is for, as
 	// [netflow.ClientAddr] returns it. If nil, they are dialled with the
 	// zero [net.Dialer].
 	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
@@ -79,7 +78,7 @@ type Server struct {
 	// failed to answer is asked after the others for the FailTimeout that
 	// follows.
 	//
-	// Upstreams must be set before the Server serves.
+	// Upstreams must be set before the Handler serves a flow.
 	Upstreams []string
 
 	// FailTimeout is how long a server of Upstreams that failed to answer
@@ -87,12 +86,12 @@ type Server struct {
 	// server that failed keeps its place.
 	FailTimeout time.Duration
 
-	// MaxInFlight is how many queries of one conn may wait for their
+	// MaxInFlight is how many queries of one flow may wait for their
 	// answers at once: a UDP session drops the queries beyond it, a TCP
-	// conn reads no more until one is answered. If zero, it is 64.
+	// connection reads no more until one is answered. If zero, it is 64.
 	MaxInFlight int
 
-	// IdleTimeout is how long a conn is served without a message either way
+	// IdleTimeout is how long a flow is served without a message either way
 	// and none awaiting its answer; a query the upstream leaves unanswered,
 	// or a TCP dial not back, for this long is given up. If zero, it is 10
 	// seconds.
@@ -122,92 +121,99 @@ type Server struct {
 }
 
 // mirrored returns the upstream of a query sent to the server at addressed: the name the cache keeps its replies under and the addresses of its servers.
-func (srv *Server) mirrored(addressed string) (upstream string, servers []string) {
-	if len(srv.Upstreams) == 0 {
+func (h *Handler) mirrored(addressed string) (upstream string, servers []string) {
+	if len(h.Upstreams) == 0 {
 		return addressed, []string{addressed}
 	}
-	return strings.Join(srv.Upstreams, " "), srv.Upstreams
+	return strings.Join(h.Upstreams, " "), h.Upstreams
 }
 
-// answers returns the cache of srv, sized by CacheSize.
-func (srv *Server) answers() *cache {
-	srv.sized.Do(func() { srv.cache.size, srv.cache.keep = srv.CacheSize, srv.MaxStale })
-	return &srv.cache
+// answers returns the cache of h, sized by CacheSize.
+func (h *Handler) answers() *cache {
+	h.sized.Do(func() { h.cache.size, h.cache.keep = h.CacheSize, h.MaxStale })
+	return &h.cache
 }
 
-func (srv *Server) maxInFlight() int {
-	if srv.MaxInFlight > 0 {
-		return srv.MaxInFlight
+func (h *Handler) maxInFlight() int {
+	if h.MaxInFlight > 0 {
+		return h.MaxInFlight
 	}
 	return 64
 }
 
-func (srv *Server) idle() time.Duration {
-	return cmp.Or(srv.IdleTimeout, 10*time.Second)
+func (h *Handler) idle() time.Duration {
+	return cmp.Or(h.IdleTimeout, 10*time.Second)
 }
 
-// Serve accepts the conns of l, serving each on its own goroutine, until l
-// fails, and returns that error.
+// ServeFlow accepts f, a UDP session or a TCP connection, and answers its DNS
+// queries until it idles, its conn fails or ctx ends; a TCP connection is also
+// served only until its client closed it and has every answer. It then closes
+// the conn, and with the last flow served every upstream conn. It rejects the
+// flows of other networks.
 //
-// A conn that is a [net.PacketConn] is served as a UDP session: each DNS query
-// is answered from the server it was sent to, which ReadFrom returns as a
-// [*net.UDPAddr], with a WriteTo from that address. Any other conn is served as
-// a TCP one, which the client dialled to the server at its LocalAddr.
+// Each query of a UDP session is answered from the server it was sent to,
+// which the ReadFrom of the session returns, with a WriteTo from that address.
+// The queries of a TCP connection are those to the server the client dialled,
+// the target of f.
 //
-// A conn is served until it idles or fails, a TCP one also once its client
-// closed it and has every answer; it is then closed, and with the last conn
-// served every upstream conn. The dials for a conn carry its RemoteAddr, as
-// [netflow.ClientAddr] returns it.
-func (srv *Server) Serve(l net.Listener) error {
-	for {
-		conn, err := l.Accept()
+// The dials for a flow carry its client, as [netflow.ClientAddr] returns it.
+func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
+	switch f.Network() {
+	case "udp":
+		conn, err := f.Accept()
 		if err != nil {
-			return err
+			return
 		}
-		go srv.serveConn(conn)
+		pc, ok := conn.(net.PacketConn)
+		if !ok {
+			conn.Close()
+			return
+		}
+		ctx = netflow.WithClientAddr(ctx, net.UDPAddrFromAddrPort(f.Client()))
+		h.serve(ctx, conn, func(ctx context.Context, s *session) { s.serveUDP(ctx, pc) })
+	case "tcp":
+		conn, err := f.Accept()
+		if err != nil {
+			return
+		}
+		ctx = netflow.WithClientAddr(ctx, net.TCPAddrFromAddrPort(f.Client()))
+		h.serve(ctx, conn, func(ctx context.Context, s *session) { s.serveTCP(ctx, conn, f.Target().String()) })
+	default:
+		f.Reject()
 	}
-}
-
-func (srv *Server) serveConn(conn net.Conn) {
-	ctx := netflow.WithClientAddr(context.Background(), conn.RemoteAddr())
-	if pc, ok := conn.(net.PacketConn); ok {
-		srv.serve(ctx, conn, func(ctx context.Context, s *session) { s.serveUDP(ctx, pc) })
-		return
-	}
-	srv.serve(ctx, conn, func(ctx context.Context, s *session) { s.serveTCP(ctx, conn, conn.LocalAddr().String()) })
 }
 
 // serve runs answer on a session of conn, which it closes once answer returned or the session idled.
-func (srv *Server) serve(ctx context.Context, conn io.Closer, answer func(context.Context, *session)) {
+func (h *Handler) serve(ctx context.Context, conn io.Closer, answer func(context.Context, *session)) {
 	defer conn.Close()
-	srv.enter()
-	defer srv.leave()
+	h.enter()
+	defer h.leave()
 	ctx, cancel := context.WithCancel(ctx)
-	s := &session{srv: srv, conn: conn, cancel: cancel, slots: make(chan struct{}, srv.maxInFlight())}
+	s := &session{h: h, conn: conn, cancel: cancel, slots: make(chan struct{}, h.maxInFlight())}
 	defer s.workers.Wait()
 	defer s.end()
 	stop := context.AfterFunc(ctx, s.end)
 	defer stop()
-	defer s.watch(srv.idle())()
+	defer s.watch(h.idle())()
 	answer(ctx, s)
 }
 
 // enter counts one more flow served.
-func (srv *Server) enter() {
-	srv.mu.Lock()
-	srv.flows++
-	srv.mu.Unlock()
+func (h *Handler) enter() {
+	h.mu.Lock()
+	h.flows++
+	h.mu.Unlock()
 }
 
 // leave counts one flow less and, with none left, ends every upstream conn and dial.
-func (srv *Server) leave() {
-	srv.mu.Lock()
-	srv.flows--
+func (h *Handler) leave() {
+	h.mu.Lock()
+	h.flows--
 	var links map[string]*link
-	if srv.flows == 0 {
-		links, srv.links = srv.links, nil
+	if h.flows == 0 {
+		links, h.links = h.links, nil
 	}
-	srv.mu.Unlock()
+	h.mu.Unlock()
 	for _, l := range links {
 		l.cancel()
 	}
@@ -215,7 +221,7 @@ func (srv *Server) leave() {
 
 // session is one conn being served.
 type session struct {
-	srv  *Server
+	h    *Handler
 	conn io.Closer
 	// cancel ends the ctx of the answers.
 	cancel context.CancelFunc
@@ -268,7 +274,7 @@ func (s *session) serveUDP(ctx context.Context, pc net.PacketConn) {
 			continue
 		}
 		query := bytes.Clone(buf[:n])
-		upstream, servers := s.srv.mirrored(server.AddrPort().String())
+		upstream, servers := s.h.mirrored(server.AddrPort().String())
 		s.dispatch(ctx, upstream, servers, query, false, func(reply []byte) error {
 			_, err := pc.WriteTo(fit(reply, query), server)
 			return err
@@ -278,7 +284,7 @@ func (s *session) serveUDP(ctx context.Context, pc net.PacketConn) {
 
 // serveTCP answers each length-framed message of conn, which the client dialled to the server at addressed, in the order the answers come, and returns once the client closed its side and has them all.
 func (s *session) serveTCP(ctx context.Context, conn net.Conn, addressed string) {
-	upstream, servers := s.srv.mirrored(addressed)
+	upstream, servers := s.h.mirrored(addressed)
 	var writing sync.Mutex
 	for {
 		query, err := readFrame(conn)
@@ -316,7 +322,7 @@ func (s *session) dispatch(ctx context.Context, upstream string, servers []strin
 	}
 	s.workers.Go(func() {
 		defer func() { <-s.slots }()
-		reply, refresh := s.srv.answer(ctx, upstream, servers, query)
+		reply, refresh := s.h.answer(ctx, upstream, servers, query)
 		if reply == nil {
 			return
 		}

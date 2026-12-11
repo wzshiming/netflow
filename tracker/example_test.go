@@ -11,21 +11,21 @@ import (
 	"github.com/wzshiming/netflow/tracker"
 )
 
-// A Dialer closes the conns made over a default route as that route moves to
+// A Tracker closes the conns made over a default route as that route moves to
 // another interface, so that their clients connect again at once.
 func Example() {
-	d := &tracker.Dialer{}
+	var conns tracker.Tracker
 
 	mux := netflow.NewServeMux()
-	mux.Handle("tcp", "", &tcp.Handler{DialContext: d.DialContext})
-	mux.Handle("udp", "", &udp.Handler{ListenPacket: d.ListenPacket})
+	mux.Handle("tcp", "", &tcp.Handler{DialContext: conns.DialContext(nil)})
+	mux.Handle("udp", "", &udp.Handler{ListenPacket: conns.ListenPacket(nil)})
 
 	changes, err := defaultroute.Watch(context.Background())
 	if err != nil {
 		log.Fatal(err)
 	}
 	for change := range changes {
-		n, _ := d.CloseNetwork(change.Network)
+		n, _ := conns.CloseNetwork(change.Network)
 		log.Printf("%v: closed %d conns", change, n)
 	}
 }
