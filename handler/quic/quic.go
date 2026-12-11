@@ -74,8 +74,9 @@ type Handler struct {
 
 // ServeFlow accepts the UDP session f and serves the QUIC connections of its
 // client, to each target the client sends datagrams to, until the session
-// idles, its conn fails or ctx ends. It then closes the session and every
-// connection of it, and returns once the calls of ServeConn for them returned.
+// idles, its conn fails or ctx ends. It then closes every connection of the
+// session, telling the client so, closes the session, and returns once the
+// calls of ServeConn returned.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if f.Network() != "udp" || h.Config == nil || h.Config.TLSConfig == nil || h.ServeConn == nil {
 		f.Reject()
@@ -131,6 +132,7 @@ type session struct {
 	// maxTargets is how many targets may be served at once; negative means no limit.
 	maxTargets int
 
+	endOnce sync.Once
 	mu      sync.Mutex
 	ended   bool
 	targets map[netip.AddrPort]*target
@@ -220,17 +222,19 @@ func (s *session) drop(tg *target) {
 	tg.shutdown()
 }
 
-// end stops serving every target of the session and closes its conn, in that order: the endpoints tell the client that its connections are closed while the conn still carries it.
+// end stops serving every target of the session and closes its conn, in that order: the endpoints tell the client that its connections are closed while the conn still carries it. Each call returns once that is done, whichever does it.
 func (s *session) end() {
-	s.mu.Lock()
-	s.ended = true
-	targets := s.targets
-	s.targets = nil
-	s.mu.Unlock()
-	for _, tg := range targets {
-		tg.shutdown()
-	}
-	s.conn.Close()
+	s.endOnce.Do(func() {
+		s.mu.Lock()
+		s.ended = true
+		targets := s.targets
+		s.targets = nil
+		s.mu.Unlock()
+		for _, tg := range targets {
+			tg.shutdown()
+		}
+		s.conn.Close()
+	})
 }
 
 // queueLen is how many datagrams a target holds for its endpoint to read; more are dropped, as a network drops them, for QUIC to send again.
@@ -285,7 +289,7 @@ func (t *target) deliver(b []byte) {
 	}
 }
 
-// shutdown ends the ctx of the target and closes its endpoint, and with it the connections, at once: without waiting for the client to acknowledge that they are closed.
+// shutdown ends the ctx of the target and closes its endpoint, and with it the connections, at once: the client is told that they are closed, and not waited for to acknowledge it.
 func (t *target) shutdown() {
 	t.shutOnce.Do(func() {
 		t.cancel()
