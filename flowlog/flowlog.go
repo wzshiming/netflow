@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/addrport"
 	"github.com/wzshiming/netflow/internal/connwrap"
 )
 
@@ -49,8 +50,10 @@ type LoggerFunc func(v ...any)
 // Println calls f(v...).
 func (f LoggerFunc) Println(v ...any) { f(v...) }
 
-// printer returns logger, or log.Default() for nil, a nil *log.Logger included.
-func printer(logger Logger) Logger {
+// OrDefault returns logger, or [log.Default] if logger is nil or a nil
+// [*log.Logger], whose methods would panic: what flowlog logs with in place of
+// the Logger it was given.
+func OrDefault(logger Logger) Logger {
 	if l, ok := logger.(*log.Logger); logger == nil || ok && l == nil {
 		return log.Default()
 	}
@@ -72,7 +75,7 @@ func logFailure(ctx context.Context, logger Logger, network, address string, err
 // is nil, [log.Default] is used.
 func DialContext(dial netflow.DialFunc, logger Logger) netflow.DialFunc {
 	dial = connwrap.DialOrZero(dial)
-	logger = printer(logger)
+	logger = OrDefault(logger)
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
 		if err != nil {
@@ -88,7 +91,7 @@ func DialContext(dial netflow.DialFunc, logger Logger) netflow.DialFunc {
 // [net.ListenConfig] listens; if logger is nil, [log.Default] is used.
 func ListenPacket(listen netflow.ListenPacketFunc, logger Logger) netflow.ListenPacketFunc {
 	listen = connwrap.ListenPacketOrZero(listen)
-	logger = printer(logger)
+	logger = OrDefault(logger)
 	return func(ctx context.Context, network, address string) (net.PacketConn, error) {
 		pc, err := listen(ctx, network, address)
 		if err != nil {
@@ -107,7 +110,7 @@ func ListenPacket(listen netflow.ListenPacketFunc, logger Logger) netflow.Listen
 // which it does of the 1024 it sent to last at least; an IPv4-mapped target is
 // logged as its IPv4 one.
 func Handler(next netflow.Handler, logger Logger) netflow.Handler {
-	logger = printer(logger)
+	logger = OrDefault(logger)
 	return netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
 		lf := &logFlow{Flow: f, logger: logger, start: time.Now()}
 		if f.Network() == "icmp" {
@@ -145,7 +148,7 @@ func (f *logFlow) Accept() (net.Conn, error) {
 	f.conn = lc
 	f.mu.Unlock()
 	if pc, ok := conn.(net.PacketConn); ok {
-		return &logPacketConn{logConn: lc, pc: pc, logger: f.logger, client: f.Client(), seen: map[netip.AddrPort]struct{}{unmapped(f.Target()): {}}}, nil
+		return &logPacketConn{logConn: lc, pc: pc, logger: f.logger, client: f.Client(), seen: map[netip.AddrPort]struct{}{addrport.Unmap(f.Target()): {}}}, nil
 	}
 	return lc, nil
 }
@@ -209,11 +212,6 @@ type logPacketConn struct {
 	seen map[netip.AddrPort]struct{}
 }
 
-// unmapped returns ap with an IPv4-mapped address as IPv4.
-func unmapped(ap netip.AddrPort) netip.AddrPort {
-	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
-}
-
 // targetOf returns the target that addr, which the ReadFrom of a session returned, names; ok is false if it names none.
 func targetOf(addr net.Addr) (target netip.AddrPort, ok bool) {
 	switch addr := addr.(type) {
@@ -225,7 +223,7 @@ func targetOf(addr net.Addr) (target netip.AddrPort, ok bool) {
 	default:
 		target, _ = netip.ParseAddrPort(addr.String())
 	}
-	return unmapped(target), target.IsValid()
+	return addrport.Unmap(target), target.IsValid()
 }
 
 func (c *logPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {

@@ -14,6 +14,7 @@ package capture
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/netip"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/flowlog"
 )
 
 var (
@@ -124,11 +126,14 @@ func (f *Flow) end() {
 //
 // An answerTimeout other than 0 bounds how long h may leave f neither
 // accepted nor rejected: f is rejected then, and the ctx of h ended first.
-// logger, unless nil, reports such a flow.
+// logger, unless nil or a nil [*log.Logger], reports such a flow.
 //
 // Serve runs h on the calling goroutine; a capture that serves its flows at
 // once calls it with go.
-func Serve(ctx context.Context, h netflow.Handler, f *Flow, answerTimeout time.Duration, logger *log.Logger) {
+func Serve(ctx context.Context, h netflow.Handler, f *Flow, answerTimeout time.Duration, logger flowlog.Logger) {
+	if l, ok := logger.(*log.Logger); ok && l == nil {
+		logger = nil
+	}
 	defer f.end()
 	if answerTimeout != 0 {
 		var cancel context.CancelFunc
@@ -136,7 +141,7 @@ func Serve(ctx context.Context, h netflow.Handler, f *Flow, answerTimeout time.D
 		defer cancel()
 		timer := time.AfterFunc(answerTimeout, func() {
 			if f.expire(cancel) && logger != nil {
-				logger.Printf("%s -> %s %s: rejected, left unanswered for %s", f.client, f.network, f.target, answerTimeout)
+				logger.Println(fmt.Sprintf("%s -> %s %s: rejected, left unanswered for %s", f.client, f.network, f.target, answerTimeout))
 			}
 		})
 		defer timer.Stop()

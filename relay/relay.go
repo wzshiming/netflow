@@ -18,7 +18,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	nethttp "net/http"
 	"net/netip"
@@ -147,7 +146,7 @@ func serveReady(w nethttp.ResponseWriter, r *nethttp.Request) {
 // interface and, with ResetOnChange, closes the conns of that network, which
 // the old interface no longer carries.
 func (c Config) Track(ctx context.Context, dial netflow.DialFunc, listen netflow.ListenPacketFunc) (netflow.DialFunc, netflow.ListenPacketFunc) {
-	logger := c.logger()
+	logger := flowlog.OrDefault(c.Logger)
 	relayed := new(tracker.Tracker)
 	changes, err := defaultroute.Watch(ctx)
 	if err != nil {
@@ -165,12 +164,4 @@ func (c Config) Track(ctx context.Context, dial netflow.DialFunc, listen netflow
 		}()
 	}
 	return relayed.DialContext(dial), relayed.ListenPacket(listen)
-}
-
-// logger returns c.Logger, or [log.Default] if it is nil.
-func (c Config) logger() flowlog.Logger {
-	if c.Logger == nil {
-		return log.Default()
-	}
-	return c.Logger
 }

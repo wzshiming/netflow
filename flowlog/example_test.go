@@ -22,7 +22,7 @@ func ExampleHandler() {
 	mux.Handle("udp", ":443", netflow.RejectHandler())
 	h := flowlog.Handler(mux, logger)
 
-	f := flowtest.NewFlow("udp", netip.MustParseAddrPort("192.168.1.2:40000"), netip.MustParseAddrPort("93.184.216.34:443"), nil)
+	f := flowtest.NewFlow("udp", netip.MustParseAddrPort("93.184.216.34:443"), netip.MustParseAddrPort("192.168.1.2:40000"), nil)
 	h.ServeFlow(context.Background(), f)
 
 	// Output:
@@ -43,7 +43,7 @@ func ExampleDialContext() {
 		DialContext: flowlog.DialContext(unreachable, logger),
 	})
 
-	f := flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.168.1.2:40000"), netip.MustParseAddrPort("93.184.216.34:443"), nil)
+	f := flowtest.NewFlow("tcp", netip.MustParseAddrPort("93.184.216.34:443"), netip.MustParseAddrPort("192.168.1.2:40000"), nil)
 	mux.ServeFlow(context.Background(), f)
 	fmt.Println("rejected:", f.Rejected())
 

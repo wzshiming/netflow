@@ -14,7 +14,6 @@ package dns
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/binary"
 	"io"
@@ -25,6 +24,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/internal/idle"
+	"github.com/wzshiming/netflow/internal/positive"
 )
 
 var _ netflow.Handler = (*Handler)(nil)
@@ -88,13 +88,14 @@ type Handler struct {
 
 	// MaxInFlight is how many queries of one flow may wait for their
 	// answers at once: a UDP session drops the queries beyond it, a TCP
-	// connection reads no more until one is answered. If zero, it is 64.
+	// connection reads no more until one is answered. If zero or negative,
+	// it is 64.
 	MaxInFlight int
 
 	// IdleTimeout is how long a flow is served without a message either way
 	// and none awaiting its answer; a query the upstream leaves unanswered,
-	// or a TCP dial not back, for this long is given up. If zero, it is 10
-	// seconds.
+	// or a TCP dial not back, for this long is given up. If zero or
+	// negative, it is 10 seconds.
 	IdleTimeout time.Duration
 
 	// CacheSize is the most replies the cache keeps to answer later DNS
@@ -135,14 +136,11 @@ func (h *Handler) answers() *cache {
 }
 
 func (h *Handler) maxInFlight() int {
-	if h.MaxInFlight > 0 {
-		return h.MaxInFlight
-	}
-	return 64
+	return positive.Or(h.MaxInFlight, 64)
 }
 
 func (h *Handler) idle() time.Duration {
-	return cmp.Or(h.IdleTimeout, 10*time.Second)
+	return positive.Or(h.IdleTimeout, 10*time.Second)
 }
 
 // ServeFlow accepts f, a UDP session or a TCP connection, and answers its DNS
@@ -354,7 +352,11 @@ func readFrame(r io.Reader) ([]byte, error) {
 
 // writeFrame writes message, of at most 65535 bytes, prefixed with its 2-byte big-endian length in one Write.
 func writeFrame(w io.Writer, message []byte) error {
-	frame := binary.BigEndian.AppendUint16(make([]byte, 0, 2+len(message)), uint16(len(message)))
-	_, err := w.Write(append(frame, message...))
+	_, err := w.Write(frame(message))
 	return err
+}
+
+// frame returns a copy of message, of at most 65535 bytes, prefixed with its 2-byte big-endian length, as a stream carries it.
+func frame(message []byte) []byte {
+	return append(binary.BigEndian.AppendUint16(make([]byte, 0, 2+len(message)), uint16(len(message))), message...)
 }

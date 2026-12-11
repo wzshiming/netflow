@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/wzshiming/netflow/internal/evict"
 )
 
 // question is a DNS question as questions compare: its name in lower case.
@@ -197,15 +199,7 @@ func (c *cache) put(upstream string, k key, reply []byte, life time.Duration) {
 	at := origin{upstream, k}
 	if _, held := c.entries[at]; !held && len(c.entries) >= limit {
 		// The entry that expires first is an expired one whenever c holds any.
-		var first origin
-		var soonest time.Time
-		found := false
-		for o, e := range c.entries {
-			if !found || e.expires.Before(soonest) {
-				first, soonest, found = o, e.expires, true
-			}
-		}
-		delete(c.entries, first)
+		evict.Least(c.entries, func(a, b entry) bool { return a.expires.Before(b.expires) })
 	}
 	if c.entries == nil {
 		c.entries = make(map[origin]entry)

@@ -10,9 +10,5 @@ func openRouteEvents() (routeEvents, error) {
 	if err != nil {
 		return nil, err
 	}
-	return darwinEvents{m}, nil
+	return m, nil
 }
-
-type darwinEvents struct{ m *routesock.Monitor }
-
-func (e darwinEvents) wait() error { return e.m.Wait() }

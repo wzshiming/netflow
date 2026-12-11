@@ -11,7 +11,6 @@
 package icmp
 
 import (
-	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -27,6 +26,7 @@ import (
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/internal/datagram"
 	"github.com/wzshiming/netflow/internal/idle"
+	"github.com/wzshiming/netflow/internal/positive"
 )
 
 var _ netflow.Handler = (*Handler)(nil)
@@ -51,7 +51,7 @@ type Handler struct {
 	ListenConfig *net.ListenConfig
 
 	// IdleTimeout is how long a session may last without an echo request or
-	// reply. If zero, it is 30 seconds.
+	// reply. If zero or negative, it is 30 seconds.
 	IdleTimeout time.Duration
 
 	// idents numbers the sessions, each sending its echo requests under its number where the kernel does not pick one.
@@ -135,15 +135,6 @@ func replyType(target netip.Addr) byte {
 	return echoReply4
 }
 
-// isEcho reports whether f is an ICMP echo session, rejecting it if not.
-func isEcho(f netflow.Flow) bool {
-	if f.Network() != "icmp" {
-		f.Reject()
-		return false
-	}
-	return true
-}
-
 // ServeFlow opens the socket of the session f before accepting it, so that a
 // failed open rejects the flow. It then relays until the session idles, its
 // conn or socket fails or ctx ends, and closes both.
@@ -151,7 +142,8 @@ func isEcho(f netflow.Flow) bool {
 // An echo request the socket fails to send is lost alone. Only echo replies
 // come back: an ICMP error about a request does not.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
-	if !isEcho(f) {
+	if f.Network() != "icmp" {
+		f.Reject()
 		return
 	}
 	target := f.Target().Addr().Unmap()
@@ -173,10 +165,9 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		conn.Close()
 		sock.Close()
 	})
-	defer end()
 	stop := context.AfterFunc(ctx, end)
 	defer stop()
-	touch, stopIdle := idle.After(cmp.Or(h.IdleTimeout, defaultIdle), end)
+	touch, stopIdle := idle.After(positive.Or(h.IdleTimeout, defaultIdle), end)
 	defer stopIdle()
 	ident := uint16(h.idents.Add(1))
 

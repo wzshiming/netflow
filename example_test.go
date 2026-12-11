@@ -34,12 +34,12 @@ func ExampleServeMux() {
 		{"tcp", "10.0.0.1:22"},
 		{"udp", "8.8.8.8:53"},
 	} {
-		f := flowtest.NewFlow(flow.network, client, netip.MustParseAddrPort(flow.target), nil)
+		f := flowtest.NewFlow(flow.network, netip.MustParseAddrPort(flow.target), client, nil)
 		mux.ServeFlow(context.Background(), f)
 	}
 
 	// No pattern matches a udp flow to another port, so it is rejected.
-	f := flowtest.NewFlow("udp", client, netip.MustParseAddrPort("8.8.8.8:123"), nil)
+	f := flowtest.NewFlow("udp", netip.MustParseAddrPort("8.8.8.8:123"), client, nil)
 	mux.ServeFlow(context.Background(), f)
 	fmt.Println("udp 8.8.8.8:123 rejected:", f.Rejected())
 
@@ -66,7 +66,7 @@ func ExampleServeMux_HandleFunc() {
 
 	// A flow as a capture would hand it over, its conn one end of a pipe.
 	conn, client := net.Pipe()
-	f := flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.168.1.2:40000"), netip.MustParseAddrPort("10.0.0.1:7"), conn)
+	f := flowtest.NewFlow("tcp", netip.MustParseAddrPort("10.0.0.1:7"), netip.MustParseAddrPort("192.168.1.2:40000"), conn)
 	go mux.ServeFlow(context.Background(), f)
 
 	fmt.Fprintln(client, "hello")
@@ -96,7 +96,7 @@ func ExampleListener() {
 	// that claims the addresses of the flow.
 	client, target := netip.MustParseAddrPort("192.168.1.2:40000"), netip.MustParseAddrPort("93.184.216.34:80")
 	local, remote := net.Pipe()
-	f := flowtest.NewFlow("tcp", client, target, addressed{local, client, target})
+	f := flowtest.NewFlow("tcp", target, client, addressed{local, client, target})
 	go mux.ServeFlow(context.Background(), f)
 
 	fmt.Fprint(remote, "GET / HTTP/1.0\r\n\r\n")
@@ -133,7 +133,7 @@ func ExampleRejectHandler() {
 
 	client := netip.MustParseAddrPort("192.168.1.2:40000")
 	for _, target := range []string{"8.8.8.8:53", "93.184.216.34:443"} {
-		f := flowtest.NewFlow("udp", client, netip.MustParseAddrPort(target), nil)
+		f := flowtest.NewFlow("udp", netip.MustParseAddrPort(target), client, nil)
 		mux.ServeFlow(context.Background(), f)
 		if f.Rejected() {
 			fmt.Println("rejected udp", f.Target())
@@ -158,7 +158,7 @@ func ExampleWithClientAddr() {
 			f.Reject()
 		}
 	})
-	h.ServeFlow(context.Background(), flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.168.1.2:40000"), netip.MustParseAddrPort("93.184.216.34:443"), nil))
+	h.ServeFlow(context.Background(), flowtest.NewFlow("tcp", netip.MustParseAddrPort("93.184.216.34:443"), netip.MustParseAddrPort("192.168.1.2:40000"), nil))
 
 	// Output:
 	// dialling tcp 93.184.216.34:443 for 192.168.1.2:40000

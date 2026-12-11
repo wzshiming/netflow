@@ -175,13 +175,12 @@ func (l *link) roundTrip(ctx context.Context, message []byte, idle time.Duration
 	l.pending[id] = awaiting
 	l.mu.Unlock()
 
-	frame := binary.BigEndian.AppendUint16(make([]byte, 0, 2+len(message)), uint16(len(message)))
-	frame = append(frame, message...)
-	binary.BigEndian.PutUint16(frame[2:], id)
+	framed := frame(message)
+	binary.BigEndian.PutUint16(framed[2:], id)
 	l.writing.Lock()
 	// Bounds a write the upstream does not read; a conn without deadlines is left to the ctx of its dial.
 	l.conn.SetWriteDeadline(time.Now().Add(idle))
-	_, err := l.conn.Write(frame)
+	_, err := l.conn.Write(framed)
 	l.writing.Unlock()
 	if err == nil {
 		select {

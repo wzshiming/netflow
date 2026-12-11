@@ -26,7 +26,7 @@ func ExampleEcho() {
 	// An echo session, as a capture would hand it over: its conn carries
 	// the ICMP messages from their type byte on.
 	conn, client := net.Pipe()
-	f := flowtest.NewFlow("icmp", netip.MustParseAddrPort("192.168.1.2:7"), netip.MustParseAddrPort("198.18.0.1:0"), conn)
+	f := flowtest.NewFlow("icmp", netip.MustParseAddrPort("198.18.0.1:0"), netip.MustParseAddrPort("192.168.1.2:7"), conn)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go mux.ServeFlow(ctx, f)

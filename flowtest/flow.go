@@ -22,10 +22,11 @@ type Flow struct {
 	rejected bool
 }
 
-// NewFlow returns a new flow of network, which is "tcp", "udp" or "icmp", from
-// client to target, whose Accept returns conn. For a udp flow that is a
-// [*Session].
-func NewFlow(network string, client, target netip.AddrPort, conn net.Conn) *Flow {
+// NewFlow returns a new flow of network, which is "tcp", "udp" or "icmp", to
+// target from client, whose Accept returns conn. For a udp flow that is a
+// [*Session]. The target comes before the client, as in [netflow.Flow] and in
+// the NewFlow of package capture.
+func NewFlow(network string, target, client netip.AddrPort, conn net.Conn) *Flow {
 	return &Flow{network: network, client: client, target: target, conn: conn}
 }
 

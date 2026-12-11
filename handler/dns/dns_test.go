@@ -216,7 +216,7 @@ type testUDP struct {
 func testServeUDP(t *testing.T, h *Handler, client netip.AddrPort) *testUDP {
 	t.Helper()
 	session := flowtest.NewSession(client, testServer)
-	return &testUDP{testStart(t, h, flowtest.NewFlow("udp", client, testServer, session)), session}
+	return &testUDP{testStart(t, h, flowtest.NewFlow("udp", testServer, client, session)), session}
 }
 
 // ask sends query to server and returns the reply, which it fails t for unless it comes from server.
@@ -250,7 +250,7 @@ func testServeTCP(t *testing.T, h *Handler, server netip.AddrPort) *testTCP {
 	t.Helper()
 	client, served := net.Pipe()
 	t.Cleanup(func() { client.Close() })
-	return &testTCP{testStart(t, h, flowtest.NewFlow("tcp", testClient, server, served)), client}
+	return &testTCP{testStart(t, h, flowtest.NewFlow("tcp", server, testClient, served)), client}
 }
 
 // ask sends query, length-framed, and returns the next reply.
@@ -870,7 +870,7 @@ func BenchmarkServeUDPQuery(b *testing.B) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			h.ServeFlow(ctx, flowtest.NewFlow("udp", client, testServer, session))
+			h.ServeFlow(ctx, flowtest.NewFlow("udp", testServer, client, session))
 		}()
 		session.Send([]byte(testQuery), testServer)
 		if _, _, ok := session.NextReply(testWait); !ok {
@@ -910,14 +910,14 @@ func TestNilDialContextDialsWithZeroDialer(t *testing.T) {
 	}()
 	server := netip.MustParseAddrPort(ln.Addr().String())
 	session := flowtest.NewSession(testClient, server)
-	s := &testUDP{testStart(t, &Handler{}, flowtest.NewFlow("udp", testClient, server, session)), session}
+	s := &testUDP{testStart(t, &Handler{}, flowtest.NewFlow("udp", server, testClient, session)), session}
 	testExpectAnswered(t, s.ask(t, testAsk(t, "example.com.").query, server), 0x1234, "example.com.", 1)
 }
 
 // The Handler rejects the flows that carry no DNS.
 func TestRejectsOtherNetworks(t *testing.T) {
 	up := &fakeUpstream{}
-	f := flowtest.NewFlow("icmp", testClient, netip.AddrPortFrom(testServer.Addr(), 0), nil)
+	f := flowtest.NewFlow("icmp", netip.AddrPortFrom(testServer.Addr(), 0), testClient, nil)
 	testMirror(up, 0).ServeFlow(t.Context(), f)
 	if !f.Rejected() || f.Accepted() {
 		t.Fatalf("icmp flow rejected %v and accepted %v, want rejected and never accepted", f.Rejected(), f.Accepted())
@@ -931,7 +931,7 @@ func TestRejectsOtherNetworks(t *testing.T) {
 func TestClosesUDPFlowWhoseConnIsNoPacketConn(t *testing.T) {
 	conn, client := net.Pipe()
 	defer client.Close()
-	f := flowtest.NewFlow("udp", testClient, testServer, conn)
+	f := flowtest.NewFlow("udp", testServer, testClient, conn)
 	testMirror(&fakeUpstream{}, 0).ServeFlow(t.Context(), f)
 	if _, err := client.Write([]byte("x")); err == nil {
 		t.Fatal("wrote to the conn of a udp flow that is no net.PacketConn after ServeFlow returned, want it closed")

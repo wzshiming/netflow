@@ -66,7 +66,7 @@ type listenerEnv struct {
 func listenerServe(t *testing.T, l *netflow.Listener) *listenerEnv {
 	t.Helper()
 	accepted, peer := listenerPair(t)
-	env := &listenerEnv{flow: flowtest.NewFlow("tcp", listenerClient, listenerTarget, accepted), accepted: accepted, client: peer, done: make(chan struct{})}
+	env := &listenerEnv{flow: flowtest.NewFlow("tcp", listenerTarget, listenerClient, accepted), accepted: accepted, client: peer, done: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	env.cancel = cancel
 	go func() {
@@ -288,7 +288,7 @@ func TestListenerAcceptsAUDPSessionAsAPacketConn(t *testing.T) {
 	l := netflow.NewListener()
 	defer l.Close()
 	session := flowtest.NewSession(listenerClient, listenerTarget)
-	flow := flowtest.NewFlow("udp", listenerClient, listenerTarget, session)
+	flow := flowtest.NewFlow("udp", listenerTarget, listenerClient, session)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -331,7 +331,7 @@ func TestListenerAcceptsAUDPSessionAsAPacketConn(t *testing.T) {
 
 func TestListenerLeavesAFlowNobodyAcceptsUnanswered(t *testing.T) {
 	l := netflow.NewListener()
-	flow := flowtest.NewFlow("tcp", listenerClient, listenerTarget, nil)
+	flow := flowtest.NewFlow("tcp", listenerTarget, listenerClient, nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
@@ -356,7 +356,7 @@ func TestListenerLeavesAFlowNobodyAcceptsUnanswered(t *testing.T) {
 
 func TestListenerCloseFailsAcceptAndRejectsFlows(t *testing.T) {
 	l := netflow.NewListener()
-	waiting := flowtest.NewFlow("tcp", listenerClient, listenerTarget, nil)
+	waiting := flowtest.NewFlow("tcp", listenerTarget, listenerClient, nil)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -370,7 +370,7 @@ func TestListenerCloseFailsAcceptAndRejectsFlows(t *testing.T) {
 	case <-time.After(listenerWait):
 		t.Fatalf("ServeFlow of a waiting flow did not return within %v of Close", listenerWait)
 	}
-	later := flowtest.NewFlow("tcp", listenerClient, listenerTarget, nil)
+	later := flowtest.NewFlow("tcp", listenerTarget, listenerClient, nil)
 	l.ServeFlow(t.Context(), later)
 	if !waiting.Rejected() || !later.Rejected() {
 		t.Fatalf("after Close: waiting flow rejected %v, later flow rejected %v; want both", waiting.Rejected(), later.Rejected())
@@ -383,7 +383,7 @@ func TestListenerCloseFailsAcceptAndRejectsFlows(t *testing.T) {
 func TestListenerSkipsAFlowThatCannotBeAccepted(t *testing.T) {
 	l := netflow.NewListener()
 	defer l.Close()
-	gone := flowtest.NewFlow("tcp", listenerClient, listenerTarget, nil)
+	gone := flowtest.NewFlow("tcp", listenerTarget, listenerClient, nil)
 	gone.Reject()
 	go l.ServeFlow(t.Context(), gone)
 	env := listenerServe(t, l)
@@ -421,7 +421,7 @@ func TestListenerConnPassesTheCopiesOfAnHTTPServerOnToTheFlowsConn(t *testing.T)
 	l := listenerHTTP(t, &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, file) })}, false)
 	accepted, client := listenerPair(t)
 	counting := &copyCountingConn{TCPConn: accepted}
-	go l.ServeFlow(t.Context(), flowtest.NewFlow("tcp", listenerClient, listenerTarget, counting))
+	go l.ServeFlow(t.Context(), flowtest.NewFlow("tcp", listenerTarget, listenerClient, counting))
 	if got := listenerGet(t, client, bufio.NewReader(client), "/"); got != want {
 		t.Fatalf("GET of a file of %d bytes returned %d bytes, want the file", len(want), len(got))
 	}
@@ -477,7 +477,7 @@ func TestListenerConnHasNoCopyTheFlowsConnHasNot(t *testing.T) {
 	defer l.Close()
 	served, client := net.Pipe()
 	defer client.Close()
-	go l.ServeFlow(t.Context(), flowtest.NewFlow("tcp", listenerClient, listenerTarget, plainStreamConn{served}))
+	go l.ServeFlow(t.Context(), flowtest.NewFlow("tcp", listenerTarget, listenerClient, plainStreamConn{served}))
 	conn, err := l.Accept()
 	if err != nil {
 		t.Fatal(err)

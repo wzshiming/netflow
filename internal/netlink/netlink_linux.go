@@ -34,7 +34,7 @@ func RouteGet(dst netip.Addr) (Route, error) {
 	b[1] = byte(dst.BitLen())
 	binary.NativeEndian.PutUint32(b[8:], unix.RTM_F_FIB_MATCH)
 	b = appendAttr(b, unix.RTA_DST, addr)
-	msgs, err := request(unix.RTM_GETROUTE, 0, b)
+	msgs, err := request(unix.RTM_GETROUTE, b)
 	if err != nil {
 		return Route{}, err
 	}
@@ -97,8 +97,8 @@ func attrs(b []byte) func(yield func(uint16, []byte) bool) {
 
 var seq atomic.Uint32
 
-// request sends one message and returns the replies to it, up to the acknowledgement or the first reply when none is asked for.
-func request(typ uint16, flags uint16, body []byte) ([]syscall.NetlinkMessage, error) {
+// request sends one message, asking for no acknowledgement, and returns the reply to it, or the parts of a multipart one.
+func request(typ uint16, body []byte) ([]syscall.NetlinkMessage, error) {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
 	if err != nil {
 		return nil, os.NewSyscallError("socket", err)
@@ -111,7 +111,7 @@ func request(typ uint16, flags uint16, body []byte) ([]syscall.NetlinkMessage, e
 	msg := make([]byte, unix.SizeofNlMsghdr, unix.SizeofNlMsghdr+len(body))
 	binary.NativeEndian.PutUint32(msg[0:], uint32(unix.SizeofNlMsghdr+len(body)))
 	binary.NativeEndian.PutUint16(msg[4:], typ)
-	binary.NativeEndian.PutUint16(msg[6:], flags|unix.NLM_F_REQUEST)
+	binary.NativeEndian.PutUint16(msg[6:], unix.NLM_F_REQUEST)
 	binary.NativeEndian.PutUint32(msg[8:], n)
 	msg = append(msg, body...)
 	if err := unix.Sendto(fd, msg, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
@@ -146,7 +146,7 @@ func request(typ uint16, flags uint16, body []byte) ([]syscall.NetlinkMessage, e
 				return replies, nil
 			}
 			replies = append(replies, m)
-			if flags&unix.NLM_F_ACK == 0 && m.Header.Flags&unix.NLM_F_MULTI == 0 {
+			if m.Header.Flags&unix.NLM_F_MULTI == 0 {
 				return replies, nil
 			}
 		}

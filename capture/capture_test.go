@@ -281,3 +281,14 @@ func TestSessionsStop(t *testing.T) {
 		t.Fatalf("All yielded %d sessions, want 1", n)
 	}
 }
+
+func TestServeAnswerTimeoutWithANilLogger(t *testing.T) {
+	f, _, rejects, _ := testFlow()
+	// A nil *log.Logger logs nothing, as a nil Logger does, rather than panic.
+	Serve(context.Background(), netflow.HandlerFunc(func(ctx context.Context, _ netflow.Flow) {
+		<-ctx.Done()
+	}), f, 10*time.Millisecond, (*log.Logger)(nil))
+	if rejects.Load() != 1 {
+		t.Fatalf("reject called %d times, want 1", rejects.Load())
+	}
+}

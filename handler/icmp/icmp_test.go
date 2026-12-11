@@ -91,7 +91,7 @@ func testServe(t *testing.T, h *Handler, network string, client, target netip.Ad
 		cancel: cancel,
 		done:   make(chan struct{}),
 	}
-	env.flow = flowtest.NewFlow(network, netip.AddrPortFrom(client, 0x1234), netip.AddrPortFrom(target, 0), served)
+	env.flow = flowtest.NewFlow(network, netip.AddrPortFrom(target, 0), netip.AddrPortFrom(client, 0x1234), served)
 	h.open = func(_ context.Context, ipv6 bool) (*socket, error) {
 		env.opened <- ipv6
 		return &socket{PacketConn: env.socket, datagram: datagram, kernelIdent: kernelIdent}, nil
@@ -257,7 +257,7 @@ func TestHandlerRejectsTheFlowWhenNoSocketOpens(t *testing.T) {
 			}}}
 			served, ours := net.Pipe()
 			defer ours.Close()
-			flow := flowtest.NewFlow("icmp", netip.AddrPortFrom(fam.client, 1), netip.AddrPortFrom(fam.target, 0), served)
+			flow := flowtest.NewFlow("icmp", netip.AddrPortFrom(fam.target, 0), netip.AddrPortFrom(fam.client, 1), served)
 			h.ServeFlow(context.Background(), flow)
 			if !flow.Rejected() {
 				t.Fatal("flow not rejected though its ListenConfig's Control refuses every socket")
@@ -331,7 +331,7 @@ func TestHandlerPingsLoopback(t *testing.T) {
 			sock.Close()
 			served, ours := net.Pipe()
 			defer ours.Close()
-			flow := flowtest.NewFlow("icmp", netip.AddrPortFrom(fam.target, 0x1234), netip.AddrPortFrom(fam.target, 0), served)
+			flow := flowtest.NewFlow("icmp", netip.AddrPortFrom(fam.target, 0), netip.AddrPortFrom(fam.target, 0x1234), served)
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
 			go func() {
