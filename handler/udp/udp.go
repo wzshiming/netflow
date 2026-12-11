@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/datagram"
 	"github.com/wzshiming/netflow/internal/idle"
 )
 
@@ -108,9 +109,10 @@ func (h *Handler) serveCone(ctx context.Context, conn net.Conn, client netip.Add
 
 // relayPackets writes every datagram read from src to dst, addressed as src reported it, until src fails or dst is closed; a datagram dst refuses is dropped.
 func relayPackets(src, dst net.PacketConn, touch func()) {
-	buf := make([]byte, 65535)
+	buf := datagram.Get()
+	defer datagram.Put(buf)
 	for {
-		n, addr, err := src.ReadFrom(buf)
+		n, addr, err := src.ReadFrom(buf[:])
 		if err != nil {
 			return
 		}
@@ -188,9 +190,10 @@ type sessionTarget struct {
 }
 
 func (s *sessionRelay) relayQueries() {
-	buf := make([]byte, 65535)
+	buf := datagram.Get()
+	defer datagram.Put(buf)
 	for {
-		n, addr, err := s.conn.ReadFrom(buf)
+		n, addr, err := s.conn.ReadFrom(buf[:])
 		if err != nil {
 			return
 		}
@@ -283,9 +286,10 @@ func (s *sessionRelay) attach(tg *sessionTarget, remote net.Conn) bool {
 func (s *sessionRelay) relayReplies(addr netip.AddrPort, tg *sessionTarget, remote net.Conn) {
 	defer s.drop(addr, tg)
 	src := net.UDPAddrFromAddrPort(addr)
-	buf := make([]byte, 65535)
+	buf := datagram.Get()
+	defer datagram.Put(buf)
 	for {
-		n, err := remote.Read(buf)
+		n, err := remote.Read(buf[:])
 		if err != nil {
 			return
 		}
