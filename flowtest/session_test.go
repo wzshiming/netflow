@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"testing"
 	"time"
 
@@ -179,18 +180,60 @@ func TestSessionAddrsAreTargetAndClient(t *testing.T) {
 	}
 }
 
-func TestSessionUnsupportedMethodsFail(t *testing.T) {
+func TestSessionReadAndWriteAreConnectedToTheTarget(t *testing.T) {
 	s := flowtest.NewSession(testClient, testTarget)
-	s.Send([]byte("query"), testTarget)
-	for name, call := range map[string]func() error{
-		"Read":             func() error { _, err := s.Read(make([]byte, 64)); return err },
-		"Write":            func() error { _, err := s.Write([]byte("reply")); return err },
-		"SetDeadline":      func() error { return s.SetDeadline(time.Now()) },
-		"SetReadDeadline":  func() error { return s.SetReadDeadline(time.Now()) },
-		"SetWriteDeadline": func() error { return s.SetWriteDeadline(time.Now()) },
-	} {
-		if err := call(); !errors.Is(err, errors.ErrUnsupported) {
-			t.Errorf("%s() = %v, want errors.ErrUnsupported", name, err)
+	s.Send([]byte("query"), testOther)
+	b := make([]byte, 64)
+	if n, err := s.Read(b); err != nil || string(b[:n]) != "query" {
+		t.Fatalf("Read() = %q, %v; want the datagram sent, whatever its destination", b[:n], err)
+	}
+	if n, err := s.Write([]byte("reply")); n != 5 || err != nil {
+		t.Fatalf("Write() = %d, %v; want 5, nil", n, err)
+	}
+	if data, from, ok := s.NextReply(testWait); !ok || string(data) != "reply" || from != testTarget {
+		t.Fatalf("NextReply() = %q, %v, %v; want reply from the target %v", data, from, ok, testTarget)
+	}
+	s.Close()
+	if _, err := s.Write([]byte("late")); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Write() after Close = %v, want net.ErrClosed", err)
+	}
+}
+
+func TestSessionReadDeadline(t *testing.T) {
+	s := flowtest.NewSession(testClient, testTarget)
+	// A deadline that passes interrupts a ReadFrom already blocked.
+	done := testReadFrom(s)
+	if err := s.SetReadDeadline(time.Now().Add(testBlocked)); err != nil {
+		t.Fatalf("SetReadDeadline() = %v, want nil", err)
+	}
+	select {
+	case r := <-done:
+		if !errors.Is(r.err, os.ErrDeadlineExceeded) {
+			t.Fatalf("blocked ReadFrom() past its deadline = %q, %v; want os.ErrDeadlineExceeded", r.data, r.err)
 		}
+	case <-time.After(testWait):
+		t.Fatalf("blocked ReadFrom() still waiting %v past its deadline", testWait)
+	}
+
+	// A passed deadline wins over a queued datagram, as on a real session.
+	s.Send([]byte("query"), testTarget)
+	if _, err := s.Read(make([]byte, 64)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Read() past the deadline with a datagram queued = %v, want os.ErrDeadlineExceeded", err)
+	}
+
+	// Clearing it reads the datagram.
+	if err := s.SetDeadline(time.Time{}); err != nil {
+		t.Fatalf("SetDeadline(zero) = %v, want nil", err)
+	}
+	if r := <-testReadFrom(s); r.err != nil || r.data != "query" {
+		t.Fatalf("ReadFrom() after clearing the deadline = %q, %v; want query", r.data, r.err)
+	}
+
+	// Writes never block, so their deadline does nothing.
+	if err := s.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatalf("SetWriteDeadline() = %v, want nil", err)
+	}
+	if _, err := s.Write([]byte("reply")); err != nil {
+		t.Fatalf("Write() past a write deadline = %v, want nil", err)
 	}
 }

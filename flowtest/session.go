@@ -2,22 +2,26 @@ package flowtest
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/wzshiming/netflow/internal/addrport"
+	"github.com/wzshiming/netflow/internal/deadline"
 )
 
 // A Session is a double of the conn the Accept of a udp flow returns. The
 // handler reads with ReadFrom what the test sends with Send, and the test takes
-// with NextReply what the handler writes with WriteTo.
+// with NextReply what the handler writes with WriteTo. As the conn of a real
+// session, it is also a conn connected to the target, with Read and Write, and
+// its reads keep a deadline.
 type Session struct {
 	client, target netip.AddrPort
 	sent, replies  queue
+	readDeadline   deadline.Deadline
 	closed         chan struct{}
 	closeOnce      sync.Once
 }
@@ -71,12 +75,18 @@ func (s *Session) Closed() bool {
 
 // ReadFrom returns the oldest datagram Send queued and its destination as a
 // [*net.UDPAddr], blocking until there is one. Once the session is closed it
-// returns [net.ErrClosed], even with datagrams queued.
+// returns [net.ErrClosed], and once the read deadline passed
+// [os.ErrDeadlineExceeded], even with datagrams queued.
 func (s *Session) ReadFrom(b []byte) (int, net.Addr, error) {
 	for {
 		select {
 		case <-s.closed:
 			return 0, nil, net.ErrClosed
+		default:
+		}
+		select {
+		case <-s.readDeadline.Wait():
+			return 0, nil, os.ErrDeadlineExceeded
 		default:
 		}
 		d, ready, ok := s.sent.pop()
@@ -87,6 +97,8 @@ func (s *Session) ReadFrom(b []byte) (int, net.Addr, error) {
 		case <-ready:
 		case <-s.closed:
 			return 0, nil, net.ErrClosed
+		case <-s.readDeadline.Wait():
+			return 0, nil, os.ErrDeadlineExceeded
 		}
 	}
 }
@@ -117,23 +129,31 @@ func (s *Session) LocalAddr() net.Addr { return net.UDPAddrFromAddrPort(s.target
 // RemoteAddr returns the client, as a [*net.UDPAddr].
 func (s *Session) RemoteAddr() net.Addr { return net.UDPAddrFromAddrPort(s.client) }
 
-// Read is not supported: it returns an error matching [errors.ErrUnsupported].
-func (s *Session) Read([]byte) (int, error) { return 0, errors.ErrUnsupported }
+// Read returns the oldest datagram Send queued, whatever its destination, as
+// ReadFrom does.
+func (s *Session) Read(b []byte) (int, error) {
+	n, _, err := s.ReadFrom(b)
+	return n, err
+}
 
-// Write is not supported: it returns an error matching [errors.ErrUnsupported].
-func (s *Session) Write([]byte) (int, error) { return 0, errors.ErrUnsupported }
+// Write delivers b to the client as a datagram from the target of the flow,
+// as WriteTo does.
+func (s *Session) Write(b []byte) (int, error) {
+	return s.WriteTo(b, net.UDPAddrFromAddrPort(s.target))
+}
 
-// SetDeadline is not supported: it returns an error matching
-// [errors.ErrUnsupported].
-func (s *Session) SetDeadline(time.Time) error { return errors.ErrUnsupported }
+// SetDeadline sets the read deadline, as writes never block.
+func (s *Session) SetDeadline(t time.Time) error { return s.SetReadDeadline(t) }
 
-// SetReadDeadline is not supported: it returns an error matching
-// [errors.ErrUnsupported].
-func (s *Session) SetReadDeadline(time.Time) error { return errors.ErrUnsupported }
+// SetReadDeadline sets the deadline of Read and ReadFrom: the zero time clears
+// it.
+func (s *Session) SetReadDeadline(t time.Time) error {
+	s.readDeadline.Set(t)
+	return nil
+}
 
-// SetWriteDeadline is not supported: it returns an error matching
-// [errors.ErrUnsupported].
-func (s *Session) SetWriteDeadline(time.Time) error { return errors.ErrUnsupported }
+// SetWriteDeadline does nothing, as writes never block.
+func (s *Session) SetWriteDeadline(time.Time) error { return nil }
 
 // datagram is a payload and the address it was sent to or from.
 type datagram struct {
