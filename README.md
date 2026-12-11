@@ -12,6 +12,8 @@ Serves the flows a capture of a machine's traffic takes, flow by flow: what [tpr
 | `handler/udp` | relays the datagrams of a UDP session to their targets, full cone through one socket or through a conn per target |
 | `handler/dns` | a mirror DNS server that asks its upstream over TCP and keeps the replies |
 | `handler/icmp` | relays the echo requests of an ICMP session through an ICMP socket, or answers them itself |
+| `defaultroute` | the interface that holds the default route of a family, and its changes as the system announces them |
+| `tracker` | keeps the conns the handlers dial and listen for, to close those of a family when its default interface changes |
 | `flowtest` | doubles of a flow and of the conn of a UDP session, for the tests of a handler |
 | `prefixes` | sets of IP prefixes, one less another |
 
