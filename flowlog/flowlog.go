@@ -27,28 +27,50 @@ import (
 	"github.com/wzshiming/netflow/internal/connwrap"
 )
 
-// printer returns logger, or log.Default() for nil.
-func printer(logger *log.Logger) *log.Logger {
-	if logger == nil {
+// A Logger prints what flowlog logs, as a [*log.Logger] does: flowlog calls
+// Println once a line, with the line, formatted and without its newline, as its
+// only value.
+//
+// Give one of another log package, or one that sends the lines elsewhere, with
+// an adapter:
+//
+//	logger := flowlog.LoggerFunc(func(v ...any) {
+//		slog.Info(fmt.Sprint(v...))
+//	})
+type Logger interface {
+	Println(v ...any)
+}
+
+// The LoggerFunc type is an adapter to allow the use of ordinary functions as
+// a [Logger]. If f is a function with the appropriate signature, LoggerFunc(f)
+// is a Logger that calls f.
+type LoggerFunc func(v ...any)
+
+// Println calls f(v...).
+func (f LoggerFunc) Println(v ...any) { f(v...) }
+
+// printer returns logger, or log.Default() for nil, a nil *log.Logger included.
+func printer(logger Logger) Logger {
+	if l, ok := logger.(*log.Logger); logger == nil || ok && l == nil {
 		return log.Default()
 	}
 	return logger
 }
 
 // logFailure logs err as the failure of a dial or listen of network and address for the client ctx carries.
-func logFailure(ctx context.Context, logger *log.Logger, network, address string, err error) {
+func logFailure(ctx context.Context, logger Logger, network, address string, err error) {
 	client := "unknown"
 	if addr := netflow.ClientAddr(ctx); addr != nil {
 		client = addr.String()
 	}
-	logger.Printf("%s -> %s %s: %v", client, network, address, err)
+	logger.Println(fmt.Sprintf("%s -> %s %s: %v", client, network, address, err))
 }
 
 // DialContext returns a function that dials with dial and logs each dial that
 // fails with logger, with the client it was for, which [netflow.ClientAddr]
 // returns for its ctx. If dial is nil, the zero [net.Dialer] dials; if logger
 // is nil, [log.Default] is used.
-func DialContext(dial netflow.DialFunc, logger *log.Logger) netflow.DialFunc {
+func DialContext(dial netflow.DialFunc, logger Logger) netflow.DialFunc {
 	dial = connwrap.DialOrZero(dial)
 	logger = printer(logger)
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -64,7 +86,7 @@ func DialContext(dial netflow.DialFunc, logger *log.Logger) netflow.DialFunc {
 // logs each listen that fails with logger, with the client it was for, which
 // [netflow.ClientAddr] returns for its ctx. If listen is nil, the zero
 // [net.ListenConfig] listens; if logger is nil, [log.Default] is used.
-func ListenPacket(listen netflow.ListenPacketFunc, logger *log.Logger) netflow.ListenPacketFunc {
+func ListenPacket(listen netflow.ListenPacketFunc, logger Logger) netflow.ListenPacketFunc {
 	listen = connwrap.ListenPacketOrZero(listen)
 	logger = printer(logger)
 	return func(ctx context.Context, network, address string) (net.PacketConn, error) {
@@ -84,7 +106,7 @@ func ListenPacket(listen netflow.ListenPacketFunc, logger *log.Logger) netflow.L
 // A further target is logged once for as long as its session remembers it,
 // which it does of the 1024 it sent to last at least; an IPv4-mapped target is
 // logged as its IPv4 one.
-func Handler(next netflow.Handler, logger *log.Logger) netflow.Handler {
+func Handler(next netflow.Handler, logger Logger) netflow.Handler {
 	logger = printer(logger)
 	return netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
 		lf := &logFlow{Flow: f, logger: logger, start: time.Now()}
@@ -94,7 +116,7 @@ func Handler(next netflow.Handler, logger *log.Logger) netflow.Handler {
 		} else {
 			lf.name = fmt.Sprintf("%s -> %s %s", f.Client(), f.Network(), f.Target())
 		}
-		logger.Printf("%s", lf.name)
+		logger.Println(lf.name)
 		next.ServeFlow(ctx, lf)
 		lf.end()
 	})
@@ -105,7 +127,7 @@ type logFlow struct {
 	netflow.Flow
 	// name is the flow as its log lines begin: its client, network and target.
 	name   string
-	logger *log.Logger
+	logger Logger
 	start  time.Time
 
 	mu   sync.Mutex
@@ -134,11 +156,11 @@ func (f *logFlow) end() {
 	conn := f.conn
 	f.mu.Unlock()
 	if conn == nil {
-		f.logger.Printf("%s rejected", f.name)
+		f.logger.Println(f.name + " rejected")
 		return
 	}
-	f.logger.Printf("%s closed: read %d, written %d bytes in %s",
-		f.name, conn.read.Load(), conn.written.Load(), time.Since(f.start).Round(time.Millisecond))
+	f.logger.Println(fmt.Sprintf("%s closed: read %d, written %d bytes in %s",
+		f.name, conn.read.Load(), conn.written.Load(), time.Since(f.start).Round(time.Millisecond)))
 }
 
 // logConn is a flow's conn counting the bytes it carries, named as a conn to the target sees them: read is what the client was sent, written what it sent. It passes its half-closes on, and tells a relay the conn it wraps, as a [connwrap.Conn] does.
@@ -180,7 +202,7 @@ const maxSeen = 1024
 type logPacketConn struct {
 	*logConn
 	pc     net.PacketConn
-	logger *log.Logger
+	logger Logger
 	client netip.AddrPort
 	mu     sync.Mutex
 	// seen holds the targets logged, an IPv4-mapped one as IPv4, and no more than maxSeen: one more has them all forgotten, so that a session sending to targets without end holds no more, and each is then logged anew at its next datagram.
@@ -220,7 +242,7 @@ func (c *logPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 		}
 		c.mu.Unlock()
 		if !seen {
-			c.logger.Printf("%s -> udp %s", c.client, target)
+			c.logger.Println(fmt.Sprintf("%s -> udp %s", c.client, target))
 		}
 	}
 	return n, addr, err
