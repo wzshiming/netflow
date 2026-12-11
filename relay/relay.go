@@ -21,6 +21,7 @@ import (
 	"net"
 	nethttp "net/http"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/wzshiming/netflow"
@@ -57,11 +58,14 @@ type Config struct {
 	// ICMPIdle is the IdleTimeout of the ICMP handlers.
 	ICMPIdle time.Duration
 	// Echo are the addresses whose ICMP echo the handler answers itself, with
-	// an icmp.Echo, as those of a device that expects to be there.
+	// an icmp.Echo, as those of a device that expects to be there. An
+	// IPv4-mapped address is taken as IPv4, a repeated address once, and an
+	// invalid address or one with a zone is logged and skipped.
 	Echo []netip.Addr
 
 	// ReadyPort, unless 0, is the port of the ready page, served at each of
 	// ReadyAddrs: a client that reaches it is captured, and its flows served.
+	// ReadyAddrs are taken as Echo is.
 	ReadyPort  uint16
 	ReadyAddrs []netip.Addr
 	// ReadyPage serves the requests to the ready page; nil answers / with
@@ -86,11 +90,22 @@ type Config struct {
 // A ready page it serves is served for as long as the process runs.
 func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) netflow.Handler {
 	dial, listen = flowlog.DialContext(dial, c.Logger), flowlog.ListenPacket(listen, c.Logger)
+	logger := flowlog.OrDefault(c.Logger)
+	echo, skipped := usable(c.Echo)
+	for _, addr := range skipped {
+		logger.Println(fmt.Sprintf("warning: not answering ICMP echo at %q: not an address without a zone", addr))
+	}
+	ready, skipped := usable(c.ReadyAddrs)
+	if c.ReadyPort != 0 {
+		for _, addr := range skipped {
+			logger.Println(fmt.Sprintf("warning: not serving the ready page at %q: not an address without a zone", addr))
+		}
+	}
 	m := netflow.NewServeMux()
 	if c.ICMP {
 		m.Handle("icmp", "", &icmp.Handler{ListenConfig: c.ICMPListenConfig, IdleTimeout: c.ICMPIdle})
 	}
-	for _, addr := range c.Echo {
+	for _, addr := range echo {
 		m.Handle("icmp", addr.String(), icmp.Echo{IdleTimeout: c.ICMPIdle})
 	}
 	m.Handle("tcp", "", &tcp.Handler{DialContext: dial, HalfCloseTimeout: c.TCPHalfCloseIdle})
@@ -98,27 +113,43 @@ func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) 
 	mirror := &dns.Handler{DialContext: dial, Upstreams: c.DNS, FailTimeout: c.DNSFailedFor, IdleTimeout: c.DNSIdle, CacheSize: c.DNSCacheSize, MaxStale: c.DNSStale}
 	m.Handle("udp", ":53", mirror)
 	m.Handle("tcp", ":53", mirror)
-	if c.ReadyPort != 0 && len(c.ReadyAddrs) > 0 {
-		ready := netflow.NewListener()
-		for _, addr := range c.ReadyAddrs {
-			m.Handle("tcp", netip.AddrPortFrom(addr, c.ReadyPort).String(), ready)
+	if c.ReadyPort != 0 && len(ready) > 0 {
+		page := netflow.NewListener()
+		for _, addr := range ready {
+			m.Handle("tcp", netip.AddrPortFrom(addr, c.ReadyPort).String(), page)
 		}
-		page := c.ReadyPage
-		if page == nil {
-			page = nethttp.HandlerFunc(serveReady)
+		handler := c.ReadyPage
+		if handler == nil {
+			handler = nethttp.HandlerFunc(serveReady)
 		}
-		go (&nethttp.Server{Handler: page, ReadHeaderTimeout: 10 * time.Second}).Serve(ready)
+		go (&nethttp.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}).Serve(page)
 	}
 	return flowlog.Handler(m, c.Logger)
 }
 
-// ReadyURLs returns the URLs of the ready page, one for each of ReadyAddrs, none without a ReadyPort.
+// usable returns, in order, the addresses of addrs a pattern of a ServeMux can name, each once and an IPv4-mapped one as IPv4, and those it cannot, the invalid ones and those with a zone.
+func usable(addrs []netip.Addr) (kept, skipped []netip.Addr) {
+	for _, addr := range addrs {
+		addr = addr.Unmap()
+		switch {
+		case !addr.IsValid() || addr.Zone() != "":
+			skipped = append(skipped, addr)
+		case !slices.Contains(kept, addr):
+			kept = append(kept, addr)
+		}
+	}
+	return kept, skipped
+}
+
+// ReadyURLs returns the URLs of the ready page, one for each address of
+// ReadyAddrs it is served at, and none without a ReadyPort.
 func (c Config) ReadyURLs() []string {
 	if c.ReadyPort == 0 {
 		return nil
 	}
-	urls := make([]string, len(c.ReadyAddrs))
-	for i, addr := range c.ReadyAddrs {
+	ready, _ := usable(c.ReadyAddrs)
+	urls := make([]string, len(ready))
+	for i, addr := range ready {
 		host := netip.AddrPortFrom(addr, c.ReadyPort).String()
 		if c.ReadyPort == 80 {
 			host = addr.String()
