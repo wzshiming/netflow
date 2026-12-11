@@ -7,17 +7,18 @@
 //
 //	mux.Handle("tcp", ":80", &http.Handler{Handler: handler})
 //
-// A server that needs more of an [http.Server] than a Handler has, its
-// timeouts or its Shutdown, serves a [netflow.Listener] in its place.
+// The Handler of package handler/https serves the flows as HTTPS. A server
+// that needs more of an [http.Server] than a Handler has, its timeouts or its
+// Shutdown, serves a [netflow.Listener] in its place.
 package http
 
 import (
 	"context"
-	"crypto/tls"
+	"net"
 	"net/http"
-	"sync"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/httpserver"
 )
 
 var _ netflow.Handler = (*Handler)(nil)
@@ -38,52 +39,25 @@ type Handler struct {
 	// [http.DefaultServeMux] is used.
 	Handler http.Handler
 
-	// TLSConfig, if not nil, has the flows served as HTTPS: each is a TLS
-	// connection configured by it, as [http.Server.ServeTLS] serves one, with
-	// HTTP/2 for the clients that ask for it. It must provide the
-	// certificates, in Certificates, GetCertificate or GetConfigForClient.
-	TLSConfig *tls.Config
-
-	once     sync.Once
-	server   *http.Server
-	listener *netflow.Listener
+	server httpserver.Server
 }
 
-// start returns the listener the flows are handed to, whose conns the server of h serves from the first call on.
-func (h *Handler) start() *netflow.Listener {
-	h.once.Do(func() {
-		h.listener = netflow.NewListener()
-		h.server = &http.Server{Handler: h.Handler, TLSConfig: h.TLSConfig}
-		go func() {
-			// A server that stops serving, as one without a certificate does at once, has the flows rejected and not kept waiting.
-			defer h.listener.Close()
-			if h.TLSConfig != nil {
-				h.server.ServeTLS(h.listener, "", "")
-			} else {
-				h.server.Serve(h.listener)
-			}
-		}()
-	})
-	return h.listener
+// newServer returns the server of h and the method that serves a listener with it.
+func (h *Handler) newServer() (*http.Server, func(net.Listener) error) {
+	server := &http.Server{Handler: h.Handler}
+	return server, server.Serve
 }
 
 // ServeFlow accepts the TCP flow f and serves the HTTP requests of its
 // connection until the connection is closed, by the client, by the server as
 // [http.Server] closes one, or by ServeFlow itself as ctx ends.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
-	if f.Network() != "tcp" {
-		f.Reject()
-		return
-	}
-	h.start().ServeFlow(ctx, f)
+	h.server.ServeFlow(ctx, f, h.newServer)
 }
 
 // Close closes the Handler: the connections of the flows being served are
 // closed, as [http.Server.Close] closes them, and the flows that follow are
 // rejected. It returns the error of closing the server, if any.
 func (h *Handler) Close() error {
-	l := h.start()
-	err := h.server.Close()
-	l.Close()
-	return err
+	return h.server.Close(h.newServer)
 }

@@ -3,7 +3,6 @@ package http_test
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -41,19 +40,4 @@ func Example() {
 
 	// Output:
 	// 200 OK: hello, gopher
-}
-
-// With a TLSConfig, a Handler serves its flows as HTTPS.
-func ExampleHandler_https() {
-	cert, err := tls.LoadX509KeyPair("cert.pem", "key.pem")
-	if err != nil {
-		fmt.Println(err)
-		return
-	}
-
-	mux := netflow.NewServeMux()
-	mux.Handle("tcp", ":443", &flowhttp.Handler{
-		Handler:   http.FileServer(http.Dir("/var/www")),
-		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}},
-	})
 }

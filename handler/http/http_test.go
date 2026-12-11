@@ -3,12 +3,10 @@ package http
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"sync"
 	"testing"
@@ -140,49 +138,6 @@ func TestNilHandlerServesWithDefaultServeMux(t *testing.T) {
 	}
 	if status, _ := env.get(t, r, "/netflow-handler-http-test-not-registered"); status != http.StatusNotFound {
 		t.Fatalf("GET of a path not registered = %d, want 404 from http.DefaultServeMux", status)
-	}
-}
-
-func TestTLSConfigServesHTTPSWithHTTP2(t *testing.T) {
-	// The test server only lends its certificate and a client trusting it.
-	ts := httptest.NewUnstartedServer(nil)
-	ts.EnableHTTP2 = true
-	ts.StartTLS()
-	defer ts.Close()
-
-	h := &Handler{
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprintf(w, "%s %s tls=%t", r.Proto, r.URL.Path, r.TLS != nil && r.TLS.HandshakeComplete)
-		}),
-		TLSConfig: &tls.Config{Certificates: ts.TLS.Certificates},
-	}
-	defer h.Close()
-	env := testServe(t, h, "tcp")
-	transport := ts.Client().Transport.(*http.Transport).Clone()
-	transport.DialContext = func(context.Context, string, string) (net.Conn, error) { return env.client, nil }
-	resp, err := (&http.Client{Transport: transport, Timeout: testWait}).Get("https://example.com/secure")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if want := "HTTP/2.0 /secure tls=true"; string(body) != want {
-		t.Fatalf("body = %q, want %q", body, want)
-	}
-	transport.CloseIdleConnections()
-	env.wait(t, "the client closing its TLS connection")
-}
-
-// A TLSConfig without a certificate serves nothing: its flows are rejected, not kept waiting.
-func TestTLSConfigWithoutCertificateRejectsTheFlows(t *testing.T) {
-	h := &Handler{TLSConfig: &tls.Config{}}
-	defer h.Close()
-	for range 2 {
-		env := testServe(t, h, "tcp")
-		env.wait(t, "the server failing to serve")
-		if env.flow.Accepted() {
-			t.Fatal("flow accepted by a Handler whose TLSConfig has no certificate")
-		}
 	}
 }
 
