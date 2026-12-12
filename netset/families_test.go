@@ -1,4 +1,4 @@
-package prefixes
+package netset
 
 import (
 	"net/netip"
@@ -62,7 +62,7 @@ func TestCapturedSplitsAroundACarvedPrefixIntoTheFewestPrefixesSorted(t *testing
 
 // captured returns the families of addresses less carved, as a capture that takes every destination of its families but carved routes them.
 func captured(addresses, carved []netip.Prefix) []netip.Prefix {
-	return Difference(Families(addresses), carved)
+	return Families(addresses).Difference(PrefixesOf(carved...)).Prefixes()
 }
 
 func TestFamilies(t *testing.T) {
@@ -82,7 +82,7 @@ func TestFamilies(t *testing.T) {
 			addresses = append(addresses, netip.MustParsePrefix(s))
 		}
 		addresses = append(addresses, netip.Prefix{})
-		if got := Families(addresses); !slices.Equal(got, tc.want) {
+		if got := Families(addresses).Prefixes(); !slices.Equal(got, tc.want) {
 			t.Errorf("Families(%v) = %v, want %v", tc.addresses, got, tc.want)
 		}
 	}
