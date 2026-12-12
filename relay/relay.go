@@ -47,6 +47,15 @@ type Config struct {
 	// MaxStale, FailTimeout and CacheSize of the dns.Handler.
 	DNSIdle, DNSStale, DNSFailedFor time.Duration
 	DNSCacheSize                    int
+	// DNSFilterA and DNSFilterAAAA keep the IPv4 or the IPv6 addresses
+	// back from the clients, with dns.FilterA or dns.FilterAAAA, for a path
+	// out that cannot reach them: the clients then connect over the other
+	// family alone.
+	DNSFilterA, DNSFilterAAAA bool
+	// DNSMiddleware is the Middleware of the dns.Handler, outside the
+	// filters of DNSFilterA and DNSFilterAAAA: it gets each query before
+	// them and each reply after them, those it answers itself unfiltered.
+	DNSMiddleware []dns.Middleware
 	// TCPHalfCloseIdle is the HalfCloseTimeout of the tcp.Handler, UDPIdle
 	// the IdleTimeout of the udp.Handler.
 	TCPHalfCloseIdle, UDPIdle time.Duration
@@ -110,7 +119,7 @@ func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) 
 	}
 	m.Handle("tcp", "", &tcp.Handler{DialContext: dial, HalfCloseTimeout: c.TCPHalfCloseIdle})
 	m.Handle("udp", "", &udp.Handler{DialContext: dial, ListenPacket: listen, IdleTimeout: c.UDPIdle})
-	mirror := &dns.Handler{DialContext: dial, Upstreams: c.DNS, FailTimeout: c.DNSFailedFor, IdleTimeout: c.DNSIdle, CacheSize: c.DNSCacheSize, MaxStale: c.DNSStale}
+	mirror := &dns.Handler{DialContext: dial, Upstreams: c.DNS, FailTimeout: c.DNSFailedFor, IdleTimeout: c.DNSIdle, CacheSize: c.DNSCacheSize, MaxStale: c.DNSStale, Middleware: c.dnsMiddleware()}
 	m.Handle("udp", ":53", mirror)
 	m.Handle("tcp", ":53", mirror)
 	if c.ReadyPort != 0 && len(ready) > 0 {
@@ -125,6 +134,18 @@ func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) 
 		go (&nethttp.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}).Serve(page)
 	}
 	return flowlog.Handler(m, c.Logger)
+}
+
+// dnsMiddleware returns the Middleware of the dns.Handler: DNSMiddleware, then the filters c asks for.
+func (c Config) dnsMiddleware() []dns.Middleware {
+	middleware := slices.Clip(c.DNSMiddleware)
+	if c.DNSFilterA {
+		middleware = append(middleware, dns.FilterA(nil))
+	}
+	if c.DNSFilterAAAA {
+		middleware = append(middleware, dns.FilterAAAA(nil))
+	}
+	return middleware
 }
 
 // usable returns, in order, the addresses of addrs a pattern of a ServeMux can name, each once and an IPv4-mapped one as IPv4, and those it cannot, the invalid ones and those with a zone.

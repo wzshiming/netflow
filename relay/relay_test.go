@@ -18,8 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/wzshiming/netflow/flowlog"
 	"github.com/wzshiming/netflow/flowtest"
+	"github.com/wzshiming/netflow/handler/dns"
 )
 
 // syncBuffer is a bytes.Buffer safe to read while the log writes it.
@@ -378,5 +381,72 @@ func TestHandlerServesItsReadyPage(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if string(body) != "custom /x" {
 		t.Errorf("GET http://198.18.0.2/x = %q, want the ReadyPage's %q", body, "custom /x")
+	}
+}
+
+// testAskDNS serves with c's handler a UDP flow to 192.0.2.53:53 carrying a query for the record of typ of name, and returns the reply.
+func testAskDNS(t *testing.T, c Config, name string, typ dnsmessage.Type) dnsmessage.Message {
+	t.Helper()
+	to := netip.MustParseAddrPort("192.0.2.53:53")
+	session := flowtest.NewSession(testClient, to)
+	query, err := (&dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: 7, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(name), Type: typ, Class: dnsmessage.ClassINET}},
+	}).Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Send(query, to)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Handler(refusedDial, refusedListen).ServeFlow(ctx, flowtest.NewFlow("udp", to, testClient, session))
+	}()
+	defer func() { cancel(); <-done }()
+	packed, _, ok := session.NextReply(5 * time.Second)
+	if !ok {
+		t.Fatalf("no reply to the %v query for %s within 5s", typ, name)
+	}
+	var m dnsmessage.Message
+	if err := m.Unpack(packed); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestHandlerFiltersTheDNSFamiliesItIsToldTo(t *testing.T) {
+	testCaptureLog(t)
+	for _, tt := range []struct {
+		c   Config
+		typ dnsmessage.Type
+	}{
+		{Config{DNSFilterA: true}, dnsmessage.TypeA},
+		{Config{DNSFilterAAAA: true}, dnsmessage.TypeAAAA},
+	} {
+		// The dials all fail, so an answer of NOERROR comes from the filter.
+		if m := testAskDNS(t, tt.c, "example.com.", tt.typ); m.RCode != dnsmessage.RCodeSuccess || len(m.Answers) != 0 {
+			t.Errorf("%+v: reply to %v = %v %v, want NOERROR and no records", tt.c, tt.typ, m.RCode, m.Answers)
+		}
+	}
+	if m := testAskDNS(t, Config{DNSFilterAAAA: true}, "example.com.", dnsmessage.TypeA); m.RCode != dnsmessage.RCodeServerFailure {
+		t.Errorf("reply to A with DNSFilterAAAA = %v, want SERVFAIL, as the upstream cannot be dialled", m.RCode)
+	}
+}
+
+func TestHandlerRunsDNSMiddlewareOutsideTheFilters(t *testing.T) {
+	testCaptureLog(t)
+	local := func(next dns.Resolver) dns.Resolver {
+		return dns.ResolverFunc(func(ctx context.Context, q *dns.Query) ([]byte, error) {
+			question, _ := q.Question()
+			return q.Reply(dnsmessage.RCodeSuccess, dnsmessage.Resource{
+				Header: dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET, TTL: 60},
+				Body:   &dnsmessage.AResource{A: [4]byte{192, 0, 2, 9}},
+			})
+		})
+	}
+	m := testAskDNS(t, Config{DNSFilterA: true, DNSMiddleware: []dns.Middleware{local}}, "example.com.", dnsmessage.TypeA)
+	if len(m.Answers) != 1 {
+		t.Errorf("answers = %v, want the A record the DNSMiddleware answered, unfiltered", m.Answers)
 	}
 }
