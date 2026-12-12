@@ -18,8 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/wzshiming/netflow/flowlog"
 	"github.com/wzshiming/netflow/flowtest"
+	"github.com/wzshiming/netflow/handler/dns"
 )
 
 // syncBuffer is a bytes.Buffer safe to read while the log writes it.
@@ -401,5 +404,33 @@ func TestHandlerWithSniffLogsTheDomain(t *testing.T) {
 	peer.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := peer.Read(make([]byte, 1)); err == nil {
 		t.Error("the client's conn is open after the dial failed")
+	}
+}
+
+func TestHandlerAnswersDNSThroughItsMiddleware(t *testing.T) {
+	testCaptureLog(t)
+	to := netip.MustParseAddrPort("192.0.2.53:53")
+	session := flowtest.NewSession(testClient, to)
+	query := []byte("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01")
+	session.Send(query, to)
+	// A Middleware that answers every query itself with NXDOMAIN, so that the dial, which fails, is never made.
+	nxdomain := func(dns.Resolver) dns.Resolver {
+		return dns.ResolverFunc(func(_ context.Context, q *dns.Query) ([]byte, error) {
+			return q.Reply(dnsmessage.RCodeNameError)
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go Config{DNSMiddleware: []dns.Middleware{nxdomain}}.Handler(refusedDial, refusedListen).ServeFlow(ctx, flowtest.NewFlow("udp", to, testClient, session))
+	reply, from, ok := session.NextReply(5 * time.Second)
+	if !ok {
+		t.Fatal("got no reply 5s after the query, want the NXDOMAIN of the Middleware")
+	}
+	if from != to {
+		t.Errorf("reply from %v, want %v", from, to)
+	}
+	var p dnsmessage.Parser
+	if h, err := p.Start(reply); err != nil || h.ID != 0x1234 || h.RCode != dnsmessage.RCodeNameError {
+		t.Errorf("reply ID %#x rcode %v (%v), want 0x1234 NXDOMAIN", h.ID, h.RCode, err)
 	}
 }
