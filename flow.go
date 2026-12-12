@@ -33,7 +33,12 @@
 // queries, those of handler/http and handler/https serve flows with a handler
 // of net/http, that of handler/tls answers the TLS handshakes of flows for
 // another handler to serve, and that of handler/quic serves the QUIC
-// connections of UDP sessions.
+// connections of UDP sessions. That of handler/netem serves flows with another
+// handler as though they came across a link of the latency, rate and losses it
+// is given.
+//
+// A handler that serves its flows with another, as that of handler/netem does,
+// hands that one each flow wrapped with [WrapFlow].
 //
 // Package flowlog logs flows, package tracker keeps the conns dialled for
 // them, and package flowtest provides doubles of flows to test a handler with.
