@@ -419,3 +419,26 @@ func TestOrDefault(t *testing.T) {
 		t.Errorf("OrDefault(l) = %v, want l", got)
 	}
 }
+
+func TestHandlerLogsTheDomain(t *testing.T) {
+	captured, logger := testLogger()
+	served := flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.0.2.9:443"), testClient, nil)
+	ctx := netflow.WithDomain(t.Context(), "example.com")
+	Handler(netflow.RejectHandler(), logger).ServeFlow(ctx, served)
+	want := "198.18.0.1:4000 -> tcp 192.0.2.9:443 (example.com)\n198.18.0.1:4000 -> tcp 192.0.2.9:443 (example.com) rejected\n"
+	if got := captured.String(); got != want {
+		t.Errorf("logged %q, want %q", got, want)
+	}
+}
+
+func TestDialContextLogsTheDomainOfAFailedDial(t *testing.T) {
+	captured, logger := testLogger()
+	refused := errors.New("dial refused")
+	dial := DialContext(func(context.Context, string, string) (net.Conn, error) { return nil, refused }, logger)
+	ctx := netflow.WithClientAddr(context.Background(), &net.TCPAddr{IP: net.IPv4(198, 18, 0, 1), Port: 4000})
+	ctx = netflow.WithDomain(ctx, "example.com")
+	dial(ctx, "tcp", "192.0.2.9:443")
+	if got, want := captured.String(), "198.18.0.1:4000 -> tcp 192.0.2.9:443 (example.com): dial refused\n"; got != want {
+		t.Errorf("logged %q, want %q", got, want)
+	}
+}

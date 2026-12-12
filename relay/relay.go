@@ -31,6 +31,7 @@ import (
 	"github.com/wzshiming/netflow/handler/icmp"
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/netflow/handler/udp"
+	"github.com/wzshiming/netflow/sniff"
 	"github.com/wzshiming/netflow/tracker"
 )
 
@@ -72,6 +73,17 @@ type Config struct {
 	// "ready" and any other path with 404.
 	ReadyPage nethttp.Handler
 
+	// Sniff has the handler find the domain of each TCP flow and UDP
+	// session in what its client sends first, with a sniff.Handler of
+	// timeout SniffTimeout, before it is dispatched and logged: the flows
+	// are then logged with the domain they are for. A TCP flow is then
+	// accepted before its target is dialled, so a target that cannot be
+	// reached resets the client once it connected, rather than refuse its
+	// connection, and a protocol whose server speaks first waits
+	// SniffTimeout to be served.
+	Sniff        bool
+	SniffTimeout time.Duration
+
 	// ResetOnChange makes Track close the conns of a network when its default
 	// interface changes, so that their clients reconnect through the new one.
 	ResetOnChange bool
@@ -84,7 +96,8 @@ type Config struct {
 // Handler returns the handler c describes, relaying every flow through dial
 // and the UDP sessions full cone through listen, and logging with c.Logger
 // every flow, whichever handler serves it, and what dial and listen fail to
-// open. A nil dial or listen dials or listens with the zero [net.Dialer] or
+// open. With Sniff, each flow is sniffed first, and its domain logged and
+// carried by the ctx of the dial for it, as [netflow.Domain] returns it. A nil dial or listen dials or listens with the zero [net.Dialer] or
 // [net.ListenConfig].
 //
 // A ready page it serves is served for as long as the process runs.
@@ -124,7 +137,11 @@ func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) 
 		}
 		go (&nethttp.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}).Serve(page)
 	}
-	return flowlog.Handler(m, c.Logger)
+	h := flowlog.Handler(m, c.Logger)
+	if c.Sniff {
+		h = &sniff.Handler{Handler: h, Timeout: c.SniffTimeout}
+	}
+	return h
 }
 
 // usable returns, in order, the addresses of addrs a pattern of a ServeMux can name, each once and an IPv4-mapped one as IPv4, and those it cannot, the invalid ones and those with a zone.

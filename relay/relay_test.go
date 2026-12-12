@@ -380,3 +380,26 @@ func TestHandlerServesItsReadyPage(t *testing.T) {
 		t.Errorf("GET http://198.18.0.2/x = %q, want the ReadyPage's %q", body, "custom /x")
 	}
 }
+
+func TestHandlerWithSniffLogsTheDomain(t *testing.T) {
+	var logged syncBuffer
+	c := Config{Sniff: true, SniffTimeout: 5 * time.Second, Logger: flowlog.LoggerFunc(func(v ...any) { fmt.Fprintln(&logged, v...) })}
+	conn, peer := net.Pipe()
+	t.Cleanup(func() {
+		conn.Close()
+		peer.Close()
+	})
+	go io.WriteString(peer, "GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n")
+	to := netip.MustParseAddrPort("192.0.2.9:80")
+	c.Handler(refusedDial, refusedListen).ServeFlow(t.Context(), flowtest.NewFlow("tcp", to, testClient, conn))
+	want := "198.18.0.1:4000 -> tcp 192.0.2.9:80 (www.example.com)\n" +
+		"198.18.0.1:4000 -> tcp 192.0.2.9:80 (www.example.com): dial tcp 192.0.2.9:80: dial refused\n" +
+		"198.18.0.1:4000 -> tcp 192.0.2.9:80 (www.example.com) rejected\n"
+	if got := logged.String(); got != want {
+		t.Errorf("logged %q, want the flow's lines with its domain:\n%s", got, want)
+	}
+	peer.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := peer.Read(make([]byte, 1)); err == nil {
+		t.Error("the client's conn is open after the dial failed")
+	}
+}
