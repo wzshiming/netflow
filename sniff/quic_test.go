@@ -28,7 +28,10 @@ type clientSocket struct {
 	mu      sync.Mutex
 	session *flowtest.Session
 	// local is the address of the socket; the zero one is testClient.
-	local     netip.AddrPort
+	local netip.AddrPort
+	// serverIDs holds the IDs the server chose in the long headers of the datagrams read, and lastSent the last datagram sent with a short header.
+	serverIDs map[string]bool
+	lastSent  []byte
 	closed    chan struct{}
 	closeOnce sync.Once
 }
@@ -55,6 +58,14 @@ func (c *clientSocket) ReadFrom(b []byte) (int, net.Addr, error) {
 		default:
 		}
 		if reply, from, ok := c.current().NextReply(20 * time.Millisecond); ok {
+			if id, ok := quicid.ServerID(reply); ok {
+				c.mu.Lock()
+				if c.serverIDs == nil {
+					c.serverIDs = map[string]bool{}
+				}
+				c.serverIDs[string(id)] = true
+				c.mu.Unlock()
+			}
 			return copy(b, reply), net.UDPAddrFromAddrPort(from), nil
 		}
 	}
@@ -67,6 +78,11 @@ func (c *clientSocket) WriteTo(b []byte, addr net.Addr) (int, error) {
 	default:
 	}
 	to := addr.(*net.UDPAddr).AddrPort()
+	if len(b) > 0 && b[0]&0xc0 == 0x40 {
+		c.mu.Lock()
+		c.lastSent = append(c.lastSent[:0], b...)
+		c.mu.Unlock()
+	}
 	c.current().Send(b, netip.AddrPortFrom(to.Addr().Unmap(), to.Port()))
 	return len(b), nil
 }
@@ -201,6 +217,14 @@ func echoStreams(ctx context.Context, conn *quic.Conn) {
 	}
 }
 
+// usesALearnedID reports whether the client of socket sends its datagrams with an ID that ids keeps for target and that the server did not choose in the handshake: quic-go moves on to such an ID, which the server gave it encrypted, as soon as the handshake is done, and only that once.
+func (c *clientSocket) usesALearnedID(ids *quicid.Table, target netip.AddrPort) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id := ids.ClientID(target, c.lastSent)
+	return id != nil && !c.serverIDs[string(id)] && ids.Lookup(target, c.lastSent) != ""
+}
+
 // echo opens a stream of conn and returns what the server echoes of line.
 func echo(t *testing.T, conn *quic.Conn, line string) string {
 	t.Helper()
@@ -277,6 +301,16 @@ func TestHandlerFollowsAQUICClientToAnotherSession(t *testing.T) {
 	}
 	if got, want := <-sessions, testClient.String()+" example.com"; got != want {
 		t.Fatalf("first session served as %q, want %q", got, want)
+	}
+
+	// The client goes on with the ID it moves on to after the handshake, which the Handler learns only from a datagram of the first session: it moves once the Handler learned it, as a client whose NAT binds it anew some time after it began, not while its datagrams with that ID are still to be sent.
+	for deadline := time.Now().Add(testWait); !socket.usesALearnedID(h.quicIDs(), testQUICTarget); {
+		if time.Now().After(deadline) {
+			t.Fatal("the client did not move on to an ID the Handler learned")
+		}
+		if got := echo(t, conn, "settle"); got != "settle" {
+			t.Fatalf("echo %q, want settle", got)
+		}
 	}
 
 	moved := netip.MustParseAddrPort("10.0.0.3:50000")
