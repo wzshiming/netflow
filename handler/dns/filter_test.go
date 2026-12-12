@@ -64,7 +64,7 @@ func testFiltering() (h *Handler, up *fakeUpstream, filter *atomic.Bool) {
 	filter = new(atomic.Bool)
 	filter.Store(true)
 	h = testMirror(up, 0)
-	h.FilterAAAA = func(context.Context) bool { return filter.Load() }
+	h.Middleware = []Middleware{FilterAAAA(func(context.Context, *Query) bool { return filter.Load() })}
 	return h, up, filter
 }
 
@@ -154,10 +154,10 @@ func TestFilterAAAAIsAskedWithClientOfFlow(t *testing.T) {
 	up := &fakeUpstream{answer: testDualStack}
 	h := testMirror(up, 0)
 	ipv4Only := netip.MustParseAddrPort("10.0.0.3:40000")
-	h.FilterAAAA = func(ctx context.Context) bool {
+	h.Middleware = []Middleware{FilterAAAA(func(ctx context.Context, _ *Query) bool {
 		addr := netflow.ClientAddr(ctx)
 		return addr != nil && addr.String() == ipv4Only.String()
-	}
+	})}
 	aaaa := testAsk(t, "example.com.", testOfType(dnsmessage.TypeAAAA)).query
 	if m := testServeUDP(t, h, ipv4Only).ask(t, aaaa, testServer); len(m.Answers) != 0 {
 		t.Errorf("reply to %v = %s, want no records", ipv4Only, testRender(m))
