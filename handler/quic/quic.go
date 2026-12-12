@@ -7,8 +7,9 @@
 //
 //	mux.Handle("udp", ":853", &quic.Handler{TLSConfig: config, ServeConn: serve})
 //
-// The connections are those of package [github.com/quic-go/quic-go]. This
-// package serves no HTTP/3 itself: a [netflow.RejectHandler] for the UDP
+// The connections are those of package [github.com/quic-go/quic-go], which
+// follows a client that changes its address, as QUIC lets it: see [Handler].
+// This package serves no HTTP/3 itself: a [netflow.RejectHandler] for the UDP
 // sessions has a client fall back from it to the HTTPS of package
 // handler/https.
 package quic
@@ -23,6 +24,9 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/wzshiming/sni/quicsni"
+	"github.com/wzshiming/sni/quicsni/quicgo"
+	"github.com/wzshiming/sni/quicsni/quicid"
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/internal/addrport"
@@ -40,9 +44,32 @@ var _ netflow.Handler = (*Handler)(nil)
 // ServeConn is nil.
 //
 // A session carries the datagrams its client sends to any target, so the
-// Handler serves each target of a session as a server of its own, whatever
-// the address and port: the RemoteAddr of a connection is the client of the
-// flow, and its LocalAddr the target the client dialled.
+// Handler serves each target as a server of its own, whatever the address
+// and port: the RemoteAddr of a connection is its client, and its LocalAddr
+// the target the client dialled.
+//
+// # Migration
+//
+// A capture takes the datagrams of a client from another address or port as
+// another session, as it does those of a client that changed networks or whose
+// NAT bound it anew. The server of a target is so shared by every session that
+// sends to the target, and finds the connections by their connection IDs, not
+// by the address of their client: the datagrams of a connection that come in
+// another session go on to it, and once the client validated its new path, the
+// server answers it through that session. A connection so follows its client
+// from session to session, for as long as one of them sends to its target.
+//
+// The server of a target runs behind a [quicsni.Mux], which hands the
+// connections of each server name, as the ClientHello tells it, to a quic-go
+// server of their own, with package [github.com/wzshiming/sni/quicsni/quicgo],
+// and routes the datagrams to it by their connection IDs, which it makes. With
+// IDs set, each ID is added to IDs with the server name of its connection, so
+// that a handler of package sniff that shares the table finds the domain of a
+// session that a client moving on purpose begins with an ID it never used
+// before.
+//
+// A Handler must not be copied after first use, and its fields must not be
+// changed once it serves a flow.
 type Handler struct {
 	// TLSConfig configures the handshakes. It must provide the
 	// certificates, in Certificates, GetCertificate or GetConfigForClient,
@@ -54,9 +81,10 @@ type Handler struct {
 	Config *quic.Config
 
 	// ServeConn is called for each connection whose handshake is complete,
-	// on its own goroutine. Its ctx ends once the connection is to be
-	// served no more: as the target of the connection is dropped or the
-	// session ends.
+	// on its own goroutine, with a ctx that carries the values of that of
+	// the session the connection began in. Its ctx ends once the
+	// connection is to be served no more: as no session sends to the
+	// target of the connection any more, they all having ended or idled.
 	//
 	// The connection is closed once ServeConn returns, and what its
 	// streams have not sent by then is lost: ServeConn should wait, for
@@ -65,24 +93,33 @@ type Handler struct {
 	ServeConn func(ctx context.Context, conn *quic.Conn)
 
 	// IdleTimeout is how long a session may last without a datagram either
-	// way to any target, and how long a target of it is served without a
-	// datagram either way to it. If zero or negative, it is 60 seconds.
+	// way to any target, and how long it sends to a target, for the server
+	// of the target, without a datagram either way to it. If zero or
+	// negative, it is 60 seconds.
 	//
 	// A connection ends before that if it idles for the MaxIdleTimeout of
 	// Config, which is 30 seconds if zero or Config is nil.
 	IdleTimeout time.Duration
 
-	// MaxTargets is how many targets a session may be served at once; the
+	// MaxTargets is how many targets a session may send to at once; the
 	// datagrams to one more are dropped until a target idles. If zero, it
 	// is 16; if negative, there is no limit.
 	MaxTargets int
+
+	// IDs, if not nil, keeps each connection ID the servers make, with the
+	// server name of its connection: see Migration above.
+	IDs *quicid.Table
+
+	// mu guards targets, and the clients of each.
+	mu      sync.RWMutex
+	targets map[netip.AddrPort]*target
 }
 
-// ServeFlow accepts the UDP session f and serves the QUIC connections of its
-// client, to each target the client sends datagrams to, until the session
-// idles, its conn fails or ctx ends. It then closes every connection of the
-// session, telling the client so, closes the session, and returns once the
-// calls of ServeConn returned.
+// ServeFlow accepts the UDP session f and hands the datagrams its client
+// sends to the server of each target, until the session idles, its conn fails
+// or ctx ends. It then leaves the servers, closing those that no other session
+// sends to, with every connection of theirs, telling the clients so, and
+// returns once their calls of ServeConn returned, then closes the session.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if f.Network() != "udp" || h.TLSConfig == nil || h.ServeConn == nil {
 		f.Reject()
@@ -97,16 +134,16 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if !ok {
 		return
 	}
+	client := addrport.Unmap(f.Client())
 	s := &session{
+		h:          h,
 		ctx:        ctx,
 		conn:       pc,
-		client:     net.UDPAddrFromAddrPort(addrport.Unmap(f.Client())),
-		tlsConfig:  h.TLSConfig,
-		config:     h.Config,
-		serveConn:  h.ServeConn,
+		client:     client,
+		clientAddr: net.UDPAddrFromAddrPort(client),
 		idleFor:    positive.Or(h.IdleTimeout, 60*time.Second),
 		maxTargets: cmp.Or(h.MaxTargets, 16),
-		targets:    make(map[netip.AddrPort]*target),
+		joined:     make(map[netip.AddrPort]*member),
 	}
 	stop := context.AfterFunc(ctx, s.end)
 	defer stop()
@@ -115,35 +152,48 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	s.touch = touch
 	s.read()
 	s.end()
-	s.workers.Wait()
 }
 
-// session is a UDP session being served: its conn and the targets its client sent datagrams to.
+// session is a UDP session being served: its conn, and the servers of the targets its client sends to.
 type session struct {
-	// ctx is the session's; each target's derives from it.
+	h *Handler
+	// ctx is the session's, whose values those of its connections carry.
 	ctx  context.Context
 	conn net.PacketConn
-	// client is what the servers are told their datagrams come from.
-	client    *net.UDPAddr
-	tlsConfig *tls.Config
-	config    *quic.Config
-	serveConn func(ctx context.Context, conn *quic.Conn)
+	// client is the client of the session, clientAddr it as what the servers are told their datagrams come from.
+	client     netip.AddrPort
+	clientAddr *net.UDPAddr
 	// touch restarts the time the session may idle.
 	touch func()
-	// idleFor is how long a target may go without a datagram either way.
+	// idleFor is how long the session sends to a target without a datagram either way.
 	idleFor time.Duration
-	// maxTargets is how many targets may be served at once; negative means no limit.
+	// maxTargets is how many targets it may send to at once; negative means no limit.
 	maxTargets int
 
 	endOnce sync.Once
 	mu      sync.Mutex
 	ended   bool
-	targets map[netip.AddrPort]*target
-	// workers are the goroutines that accept and serve the connections.
-	workers sync.WaitGroup
+	joined  map[netip.AddrPort]*member
+	// leaving counts the calls of leave under way.
+	leaving sync.WaitGroup
 }
 
-// read hands each datagram of the session to the target it was sent to, until the conn of the session fails or the session ends.
+// member is a session sending to the server of a target.
+type member struct {
+	s  *session
+	tg *target
+	// touchIdle restarts the time the session may send to the target without a datagram, and stopIdle ends it.
+	touchIdle func()
+	stopIdle  func() bool
+}
+
+// touched marks a datagram either way between the session and the target.
+func (m *member) touched() {
+	m.touchIdle()
+	m.s.touch()
+}
+
+// read hands each datagram of the session to the server of the target it was sent to, until the conn of the session fails or the session ends.
 func (s *session) read() {
 	buf := datagram.Get()
 	defer datagram.Put(buf)
@@ -156,96 +206,192 @@ func (s *session) read() {
 		if !ok {
 			continue
 		}
-		tg, ended := s.target(addrport.Unmap(udpAddr.AddrPort()))
+		m, ended := s.join(addrport.Unmap(udpAddr.AddrPort()))
 		if ended {
 			return
 		}
-		if tg != nil {
-			tg.deliver(buf[:n])
+		if m != nil && m.tg.deliver(buf[:n], s.clientAddr) {
+			m.touched()
 		}
 	}
 }
 
-// target returns the session's target at addr, starting a server for it if new; nil for one more target than maxTargets, or one whose server cannot be started. ended tells that the session ended.
-func (s *session) target(addr netip.AddrPort) (tg *target, ended bool) {
+// join returns the session as a member of the server of the target addr, joining it, and starting the server if none runs, if it sends to the target first; nil for one more target than maxTargets, or one whose server cannot be started. ended tells that the session ended.
+func (s *session) join(addr netip.AddrPort) (m *member, ended bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ended {
 		return nil, true
 	}
-	if tg, ok := s.targets[addr]; ok {
-		return tg, false
+	if m, ok := s.joined[addr]; ok {
+		return m, false
 	}
-	if s.maxTargets > 0 && len(s.targets) >= s.maxTargets {
+	if s.maxTargets > 0 && len(s.joined) >= s.maxTargets {
 		return nil, false
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
-	tg = &target{
-		session: s,
+	m = &member{s: s}
+	m.tg = s.h.enter(addr, m)
+	if m.tg == nil {
+		return nil, false
+	}
+	m.touchIdle, m.stopIdle = idle.After(s.idleFor, func() { s.leave(m) })
+	s.joined[addr] = m
+	return m, false
+}
+
+// leave has the session leave the server m is a member of; the next datagram to its target joins it anew. A member that end took already is left by end.
+func (s *session) leave(m *member) {
+	s.mu.Lock()
+	if s.joined[m.tg.addr] != m {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.joined, m.tg.addr)
+	// end waits for it, so that the session ends once every server it leaves is shut down.
+	s.leaving.Add(1)
+	s.mu.Unlock()
+	defer s.leaving.Done()
+	m.stopIdle()
+	s.h.exit(m)
+}
+
+// end has the session leave every server and closes its conn, in that order: a server no other session sends to tells its clients that their connections are closed while the conn still carries them. Each call returns once that is done, whichever does it.
+func (s *session) end() {
+	s.endOnce.Do(func() {
+		s.mu.Lock()
+		s.ended = true
+		joined := s.joined
+		s.joined = nil
+		s.mu.Unlock()
+		var wg sync.WaitGroup
+		for _, m := range joined {
+			wg.Go(func() {
+				m.stopIdle()
+				s.h.exit(m)
+			})
+		}
+		wg.Wait()
+		s.leaving.Wait()
+		s.conn.Close()
+	})
+}
+
+// enter adds m to the members of the server of the target addr, starting it if none runs, and returns the server; nil if it cannot be started.
+func (h *Handler) enter(addr netip.AddrPort, m *member) *target {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	tg := h.targets[addr]
+	if tg == nil {
+		tg = h.newTarget(addr)
+		if h.targets == nil {
+			h.targets = make(map[netip.AddrPort]*target)
+		}
+		h.targets[addr] = tg
+	}
+	// The latest session of a client is the one its connections are answered through.
+	tg.members[m.s.client] = m
+	return tg
+}
+
+// exit removes m from the members of its server, and shuts the server down first if m is its last: the server tells the clients its connections are closed through the session of m.
+func (h *Handler) exit(m *member) {
+	tg := m.tg
+	h.mu.Lock()
+	last := len(tg.members) == 1 && tg.members[m.s.client] == m
+	if last && h.targets[tg.addr] == tg {
+		// A session that sends to the target from now on starts another server.
+		delete(h.targets, tg.addr)
+	}
+	h.mu.Unlock()
+	if last {
+		tg.shutdown()
+	}
+	h.mu.Lock()
+	if tg.members[m.s.client] == m {
+		delete(tg.members, m.s.client)
+	}
+	h.mu.Unlock()
+}
+
+// member returns the member of tg whose session its client addr sends through, nil if none.
+func (h *Handler) member(tg *target, addr net.Addr) *member {
+	udpAddr, ok := addr.(*net.UDPAddr)
+	if !ok {
+		return nil
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return tg.members[addrport.Unmap(udpAddr.AddrPort())]
+}
+
+// newTarget starts the server of the target addr, whose quic-go servers start as the first connection of their server name comes.
+func (h *Handler) newTarget(addr netip.AddrPort) *target {
+	ctx, cancel := context.WithCancel(context.Background())
+	tg := &target{
+		h:       h,
 		addr:    addr,
 		udpAddr: net.UDPAddrFromAddrPort(addr),
 		in:      make(chan packet, queueLen),
 		closed:  make(chan struct{}),
 		ctx:     ctx,
 		cancel:  cancel,
+		members: make(map[netip.AddrPort]*member),
+		hosts:   make(map[string]*host),
 		conns:   make(map[*quic.Conn]struct{}),
 	}
-	tg.transport = &quic.Transport{Conn: tg}
-	listener, err := tg.transport.Listen(s.tlsConfig, s.config)
+	tg.mux = quicsni.NewMux(tg)
+	tg.workers.Go(func() { tg.mux.Serve(tg.route) })
+	return tg
+}
+
+// host is the quic-go server of the connections of one server name to a target.
+type host struct {
+	route     *quicsni.Route
+	transport *quic.Transport
+	listener  *quic.Listener
+}
+
+// route returns the route of the connections of the server name name, starting its server if none runs; nil if the target is shut down, or the server cannot be started.
+func (t *target) route(name string) *quicsni.Route {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.conns == nil {
+		return nil
+	}
+	if hs, ok := t.hosts[name]; ok {
+		return hs.route
+	}
+	route := t.mux.NewRoute()
+	transport := &quic.Transport{
+		Conn:                  quicgo.PacketConn(route),
+		ConnectionIDGenerator: idGenerator{quicgo.ConnectionIDGenerator(route), t.h.IDs, t.addr, name},
+	}
+	listener, err := transport.Listen(t.h.TLSConfig, t.h.Config)
 	if err != nil {
-		tg.Close()
-		tg.transport.Close()
-		cancel()
-		return nil, false
+		route.Close()
+		transport.Close()
+		return nil
 	}
-	tg.listener = listener
-	tg.touchIdle, tg.stopIdle = idle.After(s.idleFor, func() { s.drop(tg) })
-	s.targets[addr] = tg
-	s.workers.Go(func() { s.accept(tg) })
-	return tg, false
+	hs := &host{route: route, transport: transport, listener: listener}
+	t.hosts[name] = hs
+	t.workers.Go(func() { t.accept(hs) })
+	return route
 }
 
-// accept calls serveConn for each connection of tg, on its own goroutine, and closes the connection once that returns, until tg is dropped.
-func (s *session) accept(tg *target) {
-	for {
-		conn, err := tg.listener.Accept(tg.ctx)
-		if err != nil {
-			return
-		}
-		if !tg.track(conn) {
-			conn.CloseWithError(0, "")
-			return
-		}
-		s.workers.Go(func() {
-			defer tg.untrack(conn)
-			s.serveConn(tg.ctx, conn)
-		})
-	}
+// idGenerator makes the connection IDs of the server of a server name with that of its route, and adds each to ids, unless nil.
+type idGenerator struct {
+	quic.ConnectionIDGenerator
+	ids    *quicid.Table
+	target netip.AddrPort
+	name   string
 }
 
-// drop stops serving tg; the next datagram of its target starts a server anew.
-func (s *session) drop(tg *target) {
-	s.mu.Lock()
-	if s.targets[tg.addr] == tg {
-		delete(s.targets, tg.addr)
+func (g idGenerator) GenerateConnectionID() (quic.ConnectionID, error) {
+	id, err := g.ConnectionIDGenerator.GenerateConnectionID()
+	if err == nil && g.ids != nil {
+		g.ids.Add(g.target, id.Bytes(), g.name)
 	}
-	s.mu.Unlock()
-	tg.shutdown()
-}
-
-// end stops serving every target of the session and closes its conn, in that order: the servers tell the client that its connections are closed while the conn still carries it. Each call returns once that is done, whichever does it.
-func (s *session) end() {
-	s.endOnce.Do(func() {
-		s.mu.Lock()
-		s.ended = true
-		targets := s.targets
-		s.targets = nil
-		s.mu.Unlock()
-		for _, tg := range targets {
-			tg.shutdown()
-		}
-		s.conn.Close()
-	})
+	return id, err
 }
 
 // queueLen is how many datagrams a target holds for its server to read; more are dropped, as a network drops them, for QUIC to send again.
@@ -256,41 +402,75 @@ const packetSize = 1472
 
 var packetPool = sync.Pool{New: func() any { return new([packetSize]byte) }}
 
-// packet is a datagram queued for a server, in a pooled buffer.
+// packet is a datagram queued for a server, in a pooled buffer, and the client that sent it.
 type packet struct {
-	buf *[packetSize]byte
-	n   int
+	buf  *[packetSize]byte
+	n    int
+	from *net.UDPAddr
 }
 
 var _ net.PacketConn = (*target)(nil)
 
-// target is one target of a session and the [net.PacketConn] of the server that serves it: the socket a server would have bound to the target's address, with the client of the session as the peer of every datagram.
+// target is the server of one target, and the [net.PacketConn] of its [quicsni.Mux]: the socket a server would have bound to the target's address, which reads the datagrams the sessions that send to it carry, and writes to each client through the latest of its sessions.
 type target struct {
-	session *session
+	h       *Handler
 	addr    netip.AddrPort
-	// udpAddr is addr, as the source of the datagrams written to the session.
-	udpAddr   *net.UDPAddr
-	transport *quic.Transport
-	listener  *quic.Listener
-	// in holds the datagrams the client sent to addr.
+	udpAddr *net.UDPAddr
+	mux     *quicsni.Mux
+	// in holds the datagrams the clients sent to addr.
 	in chan packet
-	// closed is closed by Close, once the connections of the target are closed: it ends the reads and writes of its transport.
+	// closed is closed by Close: it ends the reads and writes of mux.
 	closed    chan struct{}
 	closeOnce sync.Once
-	// ctx ends when the target is dropped.
-	ctx    context.Context
-	cancel context.CancelFunc
-	// touchIdle restarts the time the target may idle, and stopIdle ends it.
-	touchIdle func()
-	stopIdle  func() bool
-	shutOnce  sync.Once
+	// ctx ends when the server shuts down.
+	ctx      context.Context
+	cancel   context.CancelFunc
+	shutOnce sync.Once
+	// workers are the goroutines of mux, of the accepts, and the calls of ServeConn.
+	workers sync.WaitGroup
+
+	// members are the sessions that send to the target, by their client; h.mu guards them.
+	members map[netip.AddrPort]*member
 
 	mu sync.Mutex
-	// conns are the connections being served, nil once the target is shut down.
+	// hosts are the servers of each server name, behind the routes of mux.
+	hosts map[string]*host
+	// conns are the connections being served, nil once the server is shut down.
 	conns map[*quic.Conn]struct{}
 }
 
-// track adds conn to those that shutdown closes; false if the target is shut down already.
+// accept calls ServeConn for each connection of hs, on its own goroutine, and closes the connection once that returns, until the server shuts down.
+func (t *target) accept(hs *host) {
+	for {
+		conn, err := hs.listener.Accept(t.ctx)
+		if err != nil {
+			return
+		}
+		if !t.track(conn) {
+			conn.CloseWithError(0, "")
+			return
+		}
+		// The connection carries the values of the session it began in, and ends with the server.
+		ctx := valuesContext{Context: t.ctx, values: context.Background()}
+		if m := t.h.member(t, conn.RemoteAddr()); m != nil {
+			ctx.values = m.s.ctx
+		}
+		t.workers.Go(func() {
+			defer t.untrack(conn)
+			t.h.ServeConn(ctx, conn)
+		})
+	}
+}
+
+// valuesContext is a ctx that ends as its Context does, and carries the values of values.
+type valuesContext struct {
+	context.Context
+	values context.Context
+}
+
+func (c valuesContext) Value(key any) any { return c.values.Value(key) }
+
+// track adds conn to those that shutdown closes; false if the server is shut down already.
 func (t *target) track(conn *quic.Conn) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -301,7 +481,7 @@ func (t *target) track(conn *quic.Conn) bool {
 	return true
 }
 
-// untrack closes conn, as ServeConn returned, telling the client so; it stays among those of the target until then, for shutdown to wait for its close before that of the transport.
+// untrack closes conn, as ServeConn returned, telling the client so; it stays among those of the server until then, for shutdown to wait for its close before that of the transport.
 func (t *target) untrack(conn *quic.Conn) {
 	conn.CloseWithError(0, "")
 	t.mu.Lock()
@@ -309,28 +489,28 @@ func (t *target) untrack(conn *quic.Conn) {
 	t.mu.Unlock()
 }
 
-// deliver queues a copy of the datagram b, which the client sent to the target, for the server to read; one too long to queue is dropped, as one more than the queue holds.
-func (t *target) deliver(b []byte) {
+// deliver queues a copy of the datagram b, which the client from sent to the target, for the server to read; one too long to queue is dropped, as one more than the queue holds. It reports whether b was queued.
+func (t *target) deliver(b []byte, from *net.UDPAddr) bool {
 	if len(b) > packetSize {
-		return
+		return false
 	}
 	buf := packetPool.Get().(*[packetSize]byte)
 	select {
-	case t.in <- packet{buf, copy(buf[:], b)}:
-		t.touchIdle()
-		t.session.touch()
+	case t.in <- packet{buf, copy(buf[:], b), from}:
+		return true
 	default:
 		packetPool.Put(buf)
+		return false
 	}
 }
 
-// shutdown ends the ctx of the target, closes its connections, telling the client so without waiting for it to acknowledge it, and then its server and transport.
+// shutdown ends the ctx of the server, closes its connections, telling the clients so without waiting for them to acknowledge it, then its listeners, mux and transports, and returns once its calls of ServeConn returned.
 func (t *target) shutdown() {
 	t.shutOnce.Do(func() {
 		t.cancel()
 		t.mu.Lock()
-		conns := t.conns
-		t.conns = nil
+		conns, hosts := t.conns, t.hosts
+		t.conns, t.hosts = nil, nil
 		t.mu.Unlock()
 		var wg sync.WaitGroup
 		for conn := range conns {
@@ -338,15 +518,19 @@ func (t *target) shutdown() {
 			wg.Go(func() { conn.CloseWithError(0, "") })
 		}
 		wg.Wait()
-		t.listener.Close()
-		// The transport closes the connections still in their handshake, and returns once it stops reading, which Close ends.
-		t.Close()
-		t.transport.Close()
-		t.stopIdle()
+		for _, hs := range hosts {
+			hs.listener.Close()
+		}
+		// The transports close the connections still in their handshake, and return once they stop reading, which closing the mux ends.
+		t.mux.Close()
+		for _, hs := range hosts {
+			hs.transport.Close()
+		}
+		t.workers.Wait()
 	})
 }
 
-// ReadFrom returns the next datagram the client sent to the target, as one from the client.
+// ReadFrom returns the next datagram a client sent to the target, and the client.
 func (t *target) ReadFrom(b []byte) (int, net.Addr, error) {
 	select {
 	case <-t.closed:
@@ -357,28 +541,31 @@ func (t *target) ReadFrom(b []byte) (int, net.Addr, error) {
 	case p := <-t.in:
 		n := copy(b, p.buf[:p.n])
 		packetPool.Put(p.buf)
-		return n, t.session.client, nil
+		return n, p.from, nil
 	case <-t.closed:
 		return 0, nil, net.ErrClosed
 	}
 }
 
-// WriteTo sends b to the client of the session, the peer of every datagram whatever addr is, from the target.
-func (t *target) WriteTo(b []byte, _ net.Addr) (int, error) {
+// WriteTo sends b from the target to the client addr, through the latest session of the client that sends to the target; with none it is dropped, as a network would drop it.
+func (t *target) WriteTo(b []byte, addr net.Addr) (int, error) {
 	select {
 	case <-t.closed:
 		return 0, net.ErrClosed
 	default:
 	}
-	n, err := t.session.conn.WriteTo(b, t.udpAddr)
+	m := t.h.member(t, addr)
+	if m == nil {
+		return len(b), nil
+	}
+	n, err := m.s.conn.WriteTo(b, t.udpAddr)
 	if err == nil {
-		t.touchIdle()
-		t.session.touch()
+		m.touched()
 	}
 	return n, err
 }
 
-// Close ends the reads and writes of the transport; the session stays open, for its other targets.
+// Close ends the reads and writes of the mux; the sessions stay open, for their other targets.
 func (t *target) Close() error {
 	t.closeOnce.Do(func() { close(t.closed) })
 	return nil
@@ -390,10 +577,10 @@ func (t *target) LocalAddr() net.Addr { return t.udpAddr }
 // SetReadBuffer does nothing: the queue of a target is queueLen datagrams.
 func (t *target) SetReadBuffer(int) error { return nil }
 
-// SetWriteBuffer does nothing: the target writes to the conn of its session.
+// SetWriteBuffer does nothing: the target writes to the conns of its sessions.
 func (t *target) SetWriteBuffer(int) error { return nil }
 
-// SetDeadline does nothing: a transport sets a deadline on its conn only as it closes, and shutdown ends its reads with Close before.
+// SetDeadline does nothing: the mux reads until Close.
 func (t *target) SetDeadline(time.Time) error { return nil }
 
 // SetReadDeadline does nothing, as SetDeadline.

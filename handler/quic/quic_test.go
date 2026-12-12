@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/wzshiming/sni/quicsni/quicid"
 
 	"github.com/wzshiming/netflow/flowtest"
 )
@@ -44,9 +45,26 @@ func testConfigs(t *testing.T) (server, client *tls.Config) {
 
 // clientSocket is the socket of the client of a session, as a [net.PacketConn] for its QUIC transport: what it writes the session sends, and it reads what the handler replies.
 type clientSocket struct {
-	session   *flowtest.Session
+	mu      sync.Mutex
+	session *flowtest.Session
+	// local is the address of the socket; the zero one is testClient.
+	local     netip.AddrPort
 	closed    chan struct{}
 	closeOnce sync.Once
+}
+
+// current returns the session the socket sends through.
+func (c *clientSocket) current() *flowtest.Session {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.session
+}
+
+// rebind has the socket send through session from now on, as a client whose NAT bound it anew, or that changed networks.
+func (c *clientSocket) rebind(session *flowtest.Session) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.session = session
 }
 
 func (c *clientSocket) ReadFrom(b []byte) (int, net.Addr, error) {
@@ -56,7 +74,7 @@ func (c *clientSocket) ReadFrom(b []byte) (int, net.Addr, error) {
 			return 0, nil, net.ErrClosed
 		default:
 		}
-		if reply, from, ok := c.session.NextReply(20 * time.Millisecond); ok {
+		if reply, from, ok := c.current().NextReply(20 * time.Millisecond); ok {
 			return copy(b, reply), net.UDPAddrFromAddrPort(from), nil
 		}
 	}
@@ -69,7 +87,7 @@ func (c *clientSocket) WriteTo(b []byte, addr net.Addr) (int, error) {
 	default:
 	}
 	to := addr.(*net.UDPAddr).AddrPort()
-	c.session.Send(b, netip.AddrPortFrom(to.Addr().Unmap(), to.Port()))
+	c.current().Send(b, netip.AddrPortFrom(to.Addr().Unmap(), to.Port()))
 	return len(b), nil
 }
 
@@ -78,7 +96,12 @@ func (c *clientSocket) Close() error {
 	return nil
 }
 
-func (c *clientSocket) LocalAddr() net.Addr              { return net.UDPAddrFromAddrPort(testClient) }
+func (c *clientSocket) LocalAddr() net.Addr {
+	if c.local.IsValid() {
+		return net.UDPAddrFromAddrPort(c.local)
+	}
+	return net.UDPAddrFromAddrPort(testClient)
+}
 func (c *clientSocket) SetReadBuffer(int) error          { return nil }
 func (c *clientSocket) SetWriteBuffer(int) error         { return nil }
 func (c *clientSocket) SetDeadline(time.Time) error      { return nil }
@@ -89,6 +112,7 @@ func (c *clientSocket) SetWriteDeadline(time.Time) error { return nil }
 type testEnv struct {
 	flow      *flowtest.Flow
 	session   *flowtest.Session
+	socket    *clientSocket
 	transport *quic.Transport
 	config    *tls.Config
 	cancel    context.CancelFunc
@@ -102,7 +126,7 @@ func testServe(t *testing.T, h *Handler, network string, config *tls.Config) *te
 	socket := &clientSocket{session: session, closed: make(chan struct{})}
 	transport := &quic.Transport{Conn: socket}
 	ctx, cancel := context.WithCancel(context.Background())
-	env := &testEnv{flow: flowtest.NewFlow(network, testTarget, testClient, session), session: session, transport: transport, config: config, cancel: cancel, done: make(chan struct{})}
+	env := &testEnv{flow: flowtest.NewFlow(network, testTarget, testClient, session), session: session, socket: socket, transport: transport, config: config, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(env.done)
 		h.ServeFlow(ctx, env.flow)
@@ -420,5 +444,154 @@ func TestRejectsEveryFlowWithoutConfigOrServeConn(t *testing.T) {
 		if !env.flow.Rejected() || env.flow.Accepted() {
 			t.Errorf("%s: flow rejected %v and accepted %v, want rejected and never accepted", name, env.flow.Rejected(), env.flow.Accepted())
 		}
+	}
+}
+
+// A client whose address changes, as a NAT binding it anew changes it, comes in another session: its connection goes on, through the new session, also once the old one ended.
+func TestFollowsAClientToAnotherSession(t *testing.T) {
+	serverConfig, clientConfig := testConfigs(t)
+	h := &Handler{TLSConfig: serverConfig, ServeConn: echoAddrs}
+	env := testServe(t, h, "udp", clientConfig)
+	conn := env.dial(t, testTarget)
+	if got, want := ask(t, conn, "hello"), fmt.Sprintf("hello from %v to %v", testClient, testTarget); got != want {
+		t.Fatalf("answer = %q, want %q", got, want)
+	}
+
+	moved := netip.MustParseAddrPort("10.0.0.3:50000")
+	session := flowtest.NewSession(moved, testTarget)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeFlow(ctx, flowtest.NewFlow("udp", testTarget, moved, session))
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	env.socket.rebind(session)
+
+	// The client reads the replies of the new session alone. The server answers it at its new address once it validated it.
+	askUntil(t, conn, "moved", fmt.Sprintf("moved from %v to %v", moved, testTarget))
+	env.cancel()
+	env.wait(t, "its ctx ending")
+	if !env.session.Closed() {
+		t.Fatal("the old session left open after its ctx ended")
+	}
+	if got, want := ask(t, conn, "again"), fmt.Sprintf("again from %v to %v", moved, testTarget); got != want {
+		t.Fatalf("answer once the old session ended = %q, want %q", got, want)
+	}
+	if conn.Context().Err() != nil {
+		t.Fatalf("the connection ended: %v", context.Cause(conn.Context()))
+	}
+}
+
+// The connections of two clients of a target are served by one server, each answered through its own session.
+func TestServesTheClientsOfATargetApart(t *testing.T) {
+	serverConfig, clientConfig := testConfigs(t)
+	h := &Handler{TLSConfig: serverConfig, ServeConn: echoAddrs}
+	first := testServe(t, h, "udp", clientConfig)
+	other := netip.MustParseAddrPort("10.0.0.4:40000")
+	session := flowtest.NewSession(other, testTarget)
+	socket := &clientSocket{session: session, closed: make(chan struct{})}
+	transport := &quic.Transport{Conn: socket}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeFlow(ctx, flowtest.NewFlow("udp", testTarget, other, session))
+	}()
+	defer func() {
+		cancel()
+		<-done
+		socket.Close()
+		transport.Close()
+	}()
+	second := &testEnv{transport: transport, config: clientConfig}
+	a, b := first.dial(t, testTarget), second.dial(t, testTarget)
+	for range 2 {
+		if got, want := ask(t, a, "a"), fmt.Sprintf("a from %v to %v", testClient, testTarget); got != want {
+			t.Errorf("answer to the first client = %q, want %q", got, want)
+		}
+		if got, want := ask(t, b, "b"), fmt.Sprintf("b from %v to %v", other, testTarget); got != want {
+			t.Errorf("answer to the other client = %q, want %q", got, want)
+		}
+	}
+	// The first session ending leaves the other's connection served.
+	first.cancel()
+	first.wait(t, "its ctx ending")
+	if got, want := ask(t, b, "b"), fmt.Sprintf("b from %v to %v", other, testTarget); got != want {
+		t.Errorf("answer to the other client once the first left = %q, want %q", got, want)
+	}
+}
+
+// A client that moves on purpose probes a path from its new address, in another session, with a connection ID it never used before: the connection goes on there. Each ID the server makes is added to IDs with the server name of its connection.
+func TestFollowsAClientThatMovesOnPurpose(t *testing.T) {
+	serverConfig, clientConfig := testConfigs(t)
+	ids := new(quicid.Table)
+	h := &Handler{TLSConfig: serverConfig, ServeConn: echoAddrs, IDs: ids}
+	env := testServe(t, h, "udp", clientConfig)
+	conn := env.dial(t, testTarget)
+	ask(t, conn, "hello")
+
+	moved := netip.MustParseAddrPort("10.0.0.3:50000")
+	session := flowtest.NewSession(moved, testTarget)
+	socket := &clientSocket{session: session, local: moved, closed: make(chan struct{})}
+	transport := &quic.Transport{Conn: socket}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeFlow(ctx, flowtest.NewFlow("udp", testTarget, moved, session))
+	}()
+	defer func() {
+		cancel()
+		<-done
+		socket.Close()
+		transport.Close()
+	}()
+	path, err := conn.AddPath(transport)
+	if err != nil {
+		t.Fatalf("AddPath: %v", err)
+	}
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), testWait)
+	defer probeCancel()
+	if err := path.Probe(probeCtx); err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if err := path.Switch(); err != nil {
+		t.Fatalf("Switch: %v", err)
+	}
+	askUntil(t, conn, "moved", fmt.Sprintf("moved from %v to %v", moved, testTarget))
+	// The old session ends; the client's first transport stays, as quic-go closes the connections it dialled with it.
+	env.cancel()
+	select {
+	case <-env.done:
+	case <-time.After(testWait):
+		t.Fatal("the old session did not end")
+	}
+	if got, want := ask(t, conn, "again"), fmt.Sprintf("again from %v to %v", moved, testTarget); got != want {
+		t.Fatalf("answer once the old session ended = %q, want %q", got, want)
+	}
+
+	// The server added its IDs to the table: it reads the IDs of the target by their length.
+	short := append([]byte{0x40}, make([]byte, 63)...)
+	if id := ids.ClientID(testTarget, short); len(id) == 0 {
+		t.Error("the length of the IDs of the target not known to IDs")
+	}
+}
+
+// askUntil asks line on conn until the server answers want, which it does once it switched to the path the client moved to.
+func askUntil(t *testing.T, conn *quic.Conn, line, want string) {
+	t.Helper()
+	for deadline := time.Now().Add(testWait); ; {
+		got := ask(t, conn, line)
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("answer to %q = %q, want %q within %v", line, got, want, testWait)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

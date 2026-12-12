@@ -18,3 +18,12 @@ func TestClientAddrReturnsTheAddrStored(t *testing.T) {
 		t.Errorf("ClientAddr(WithClientAddr(ctx, %v)) = %#v, want the same *net.UDPAddr", want, got)
 	}
 }
+
+func TestDomainAbsentIsEmpty(t *testing.T) {
+	if got := Domain(context.Background()); got != "" {
+		t.Errorf("Domain(no domain) = %q, want \"\"", got)
+	}
+	if got := Domain(WithDomain(context.Background(), "example.com")); got != "example.com" {
+		t.Errorf("Domain(WithDomain(ctx, example.com)) = %q", got)
+	}
+}

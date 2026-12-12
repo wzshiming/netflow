@@ -66,12 +66,21 @@ func logFailure(ctx context.Context, logger Logger, network, address string, err
 	if addr := netflow.ClientAddr(ctx); addr != nil {
 		client = addr.String()
 	}
-	logger.Println(fmt.Sprintf("%s -> %s %s: %v", client, network, address, err))
+	logger.Println(fmt.Sprintf("%s -> %s %s%s: %v", client, network, address, domainSuffix(ctx), err))
+}
+
+// domainSuffix returns " (domain)" for the domain ctx carries, as [netflow.Domain] returns it, or "" if it carries none.
+func domainSuffix(ctx context.Context) string {
+	if domain := netflow.Domain(ctx); domain != "" {
+		return " (" + domain + ")"
+	}
+	return ""
 }
 
 // DialContext returns a function that dials with dial and logs each dial that
 // fails with logger, with the client it was for, which [netflow.ClientAddr]
-// returns for its ctx. If dial is nil, the zero [net.Dialer] dials; if logger
+// returns for its ctx, and the domain, which [netflow.Domain] returns for it,
+// if it carries one. If dial is nil, the zero [net.Dialer] dials; if logger
 // is nil, [log.Default] is used.
 func DialContext(dial netflow.DialFunc, logger Logger) netflow.DialFunc {
 	dial = connwrap.DialOrZero(dial)
@@ -106,6 +115,16 @@ func ListenPacket(listen netflow.ListenPacketFunc, logger Logger) netflow.Listen
 // each further target a UDP session sends to, and the flow as it ends, either
 // rejected or with the bytes it carried each way and how long it lasted.
 //
+// A flow whose ctx carries a domain, as [netflow.Domain] returns it, is logged
+// with the domain after its target:
+//
+//	192.168.1.2:40000 -> tcp 93.184.216.34:443 (example.com)
+//
+// For its flows to be logged with the domain a handler of package sniff finds,
+// that handler serves the one Handler returns:
+//
+//	h := &sniff.Handler{Handler: flowlog.Handler(mux, logger)}
+//
 // A further target is logged once for as long as its session remembers it,
 // which it does of the 1024 it sent to last at least; an IPv4-mapped target is
 // logged as its IPv4 one.
@@ -119,6 +138,7 @@ func Handler(next netflow.Handler, logger Logger) netflow.Handler {
 		} else {
 			lf.name = fmt.Sprintf("%s -> %s %s", f.Client(), f.Network(), f.Target())
 		}
+		lf.name += domainSuffix(ctx)
 		logger.Println(lf.name)
 		next.ServeFlow(ctx, lf)
 		lf.end()
