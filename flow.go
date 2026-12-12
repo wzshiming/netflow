@@ -28,6 +28,16 @@
 //	mux.Handle("tcp", ":80", l)
 //	go http.Serve(l, nil)
 //
+// A capture hands over the address a client dialled, not the name it looked
+// up: a handler of package sniff finds the domain of a TCP flow in its first
+// bytes, the server name of a TLS ClientHello or the Host of an HTTP request,
+// and a [DomainMux] dispatches flows by it, as [Domain] returns it:
+//
+//	domains := netflow.NewDomainMux()
+//	domains.Handle("example.com", direct)
+//	domains.Handle("", proxied)
+//	mux.Handle("tcp", ":443", &sniff.Handler{Handler: domains})
+//
 // The handlers that relay flows to their targets are in the packages
 // handler/tcp, handler/udp and handler/icmp; that of handler/dns answers DNS
 // queries, those of handler/http and handler/https serve flows with a handler

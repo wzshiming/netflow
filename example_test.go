@@ -163,3 +163,31 @@ func ExampleWithClientAddr() {
 	// Output:
 	// dialling tcp 93.184.216.34:443 for 192.168.1.2:40000
 }
+
+// A DomainMux dispatches flows by the domain their ctx carries, which a
+// handler of package sniff finds in their first bytes.
+func ExampleDomainMux() {
+	named := func(name string) netflow.Handler {
+		return netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
+			fmt.Printf("%q: %s\n", netflow.Domain(ctx), name)
+		})
+	}
+
+	domains := netflow.NewDomainMux()
+	domains.Handle("example.com", named("example.com"))
+	domains.Handle("api.example.com", named("api.example.com"))
+	domains.Handle("", named("any"))
+
+	client, target := netip.MustParseAddrPort("192.168.1.2:40000"), netip.MustParseAddrPort("93.184.216.34:443")
+	for _, domain := range []string{"example.com", "www.example.com", "v1.api.example.com", "example.org", ""} {
+		ctx := netflow.WithDomain(context.Background(), domain)
+		domains.ServeFlow(ctx, flowtest.NewFlow("tcp", target, client, nil))
+	}
+
+	// Output:
+	// "example.com": example.com
+	// "www.example.com": example.com
+	// "v1.api.example.com": api.example.com
+	// "example.org": any
+	// "": any
+}
