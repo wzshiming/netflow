@@ -6,7 +6,8 @@
 //
 // How it answers can be customised with a chain of [Middleware], each of which
 // may answer a query itself, change it, as to ask other servers, or change the
-// reply; [FilterAAAA] is one, keeping IPv6 addresses back from the clients.
+// reply; [FilterA] and [FilterAAAA] are two, keeping the IPv4 or the IPv6
+// addresses back from the clients.
 //
 // Register a [Handler] on a [netflow.ServeMux] for both networks at the DNS
 // port; the package registers nothing itself:

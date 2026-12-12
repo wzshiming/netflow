@@ -71,22 +71,7 @@ func testFiltering() (h *Handler, up *fakeUpstream, filter *atomic.Bool) {
 // testExpectNoIPv6 fails t unless m holds no AAAA record, no RRSIG covering one and no ipv6hint.
 func testExpectNoIPv6(t *testing.T, m dnsmessage.Message) {
 	t.Helper()
-	for _, section := range [][]dnsmessage.Resource{m.Answers, m.Authorities, m.Additionals} {
-		for _, r := range section {
-			switch body := r.Body.(type) {
-			case *dnsmessage.AAAAResource:
-				t.Fatalf("reply = %s, want no AAAA record", testRender(m))
-			case *dnsmessage.UnknownResource:
-				if body.Type == typeRRSIG && dnsmessage.Type(binary.BigEndian.Uint16(body.Data)) == dnsmessage.TypeAAAA {
-					t.Fatalf("reply = %s, want no RRSIG covering AAAA", testRender(m))
-				}
-			case *dnsmessage.HTTPSResource:
-				if _, ok := body.GetParam(dnsmessage.SVCParamIPv6Hint); ok {
-					t.Fatalf("reply = %s, want no ipv6hint", testRender(m))
-				}
-			}
-		}
-	}
+	testExpectNo(t, m, ipv6)
 }
 
 func TestFilterAAAAAnswersAAAAQueryWithNoRecordsWithoutAskingUpstream(t *testing.T) {
@@ -167,13 +152,87 @@ func TestFilterAAAAIsAskedWithClientOfFlow(t *testing.T) {
 	}
 }
 
-func TestWithoutIPv6LeavesReplyWithNoneAlone(t *testing.T) {
+func TestWithoutLeavesReplyWithNoneAlone(t *testing.T) {
 	reply := []byte(testReply)
-	if got := withoutIPv6(reply); &got[0] != &reply[0] {
-		t.Errorf("withoutIPv6 repacked a reply with no IPv6 address")
+	if got := without(reply, ipv6); &got[0] != &reply[0] {
+		t.Errorf("without repacked a reply with no IPv6 address")
 	}
 	short := []byte("\x12\x34")
-	if got := withoutIPv6(short); string(got) != string(short) {
-		t.Errorf("withoutIPv6(%q) = %q, want it alone", short, got)
+	if got := without(short, ipv6); string(got) != string(short) {
+		t.Errorf("without(%q) = %q, want it alone", short, got)
+	}
+}
+
+// testExpectNo fails t unless m holds no address of f: no record of its type, no RRSIG covering one and no hint of it.
+func testExpectNo(t *testing.T, m dnsmessage.Message, f family) {
+	t.Helper()
+	for _, section := range [][]dnsmessage.Resource{m.Answers, m.Authorities, m.Additionals} {
+		for _, r := range section {
+			switch body := r.Body.(type) {
+			case *dnsmessage.UnknownResource:
+				if body.Type == typeRRSIG && dnsmessage.Type(binary.BigEndian.Uint16(body.Data)) == f.typ {
+					t.Fatalf("reply = %s, want no RRSIG covering %v", testRender(m), f.typ)
+				}
+			case *dnsmessage.HTTPSResource:
+				if _, ok := body.GetParam(f.hint); ok {
+					t.Fatalf("reply = %s, want no %v", testRender(m), f.hint)
+				}
+			default:
+				if r.Header.Type == f.typ {
+					t.Fatalf("reply = %s, want no %v record", testRender(m), f.typ)
+				}
+			}
+		}
+	}
+}
+
+func TestFilterAAnswersAQueryWithNoRecordsWithoutAskingUpstream(t *testing.T) {
+	up := &fakeUpstream{answer: testDualStack}
+	h := testMirror(up, 0)
+	h.Middleware = []Middleware{FilterA(nil)}
+	s := testServeUDP(t, h, testClient)
+	testExpectFailed(t, s.ask(t, testAsk(t, "example.com.").query, testServer), 0x1234, "example.com.", dnsmessage.RCodeSuccess)
+	if asked := up.queries(); len(asked) != 0 {
+		t.Errorf("the upstream got %d queries, want none", len(asked))
+	}
+}
+
+func TestFilterATakesIPv4AddressesOutOfOtherRepliesAndKeepsIPv6(t *testing.T) {
+	up := &fakeUpstream{answer: testDualStack}
+	h := testMirror(up, 0)
+	h.Middleware = []Middleware{FilterA(nil)}
+	s := testServeTCP(t, h, testServer)
+
+	m := s.ask(t, testAsk(t, "example.com.", testOfType(dnsmessage.TypeAAAA)).query)
+	if len(m.Answers) != 2 || len(m.Additionals) != 1 {
+		t.Errorf("reply = %s, want the AAAA record, its RRSIG and the AAAA glue untouched", testRender(m))
+	}
+
+	m = s.ask(t, testAsk(t, "example.com.", testOfType(dnsmessage.TypeALL)).query)
+	testExpectNo(t, m, ipv4)
+	if len(m.Answers) != 2 || m.Answers[0].Header.Type != dnsmessage.TypeAAAA {
+		t.Errorf("answers of ANY = %v, want the AAAA record and its RRSIG", m.Answers)
+	}
+
+	m = s.ask(t, testAsk(t, "example.com.", testOfType(dnsmessage.TypeHTTPS)).query)
+	testExpectNo(t, m, ipv4)
+	if len(m.Answers) != 1 {
+		t.Fatalf("answers of HTTPS = %v, want the HTTPS record", m.Answers)
+	}
+	if _, ok := m.Answers[0].Body.(*dnsmessage.HTTPSResource).GetParam(dnsmessage.SVCParamIPv6Hint); !ok {
+		t.Errorf("HTTPS record = %#v, want its ipv6hint kept", m.Answers[0].Body)
+	}
+}
+
+func TestFilterAAndFilterAAAATogetherLeaveNoAddress(t *testing.T) {
+	up := &fakeUpstream{answer: testDualStack}
+	h := testMirror(up, 0)
+	h.Middleware = []Middleware{FilterA(nil), FilterAAAA(nil)}
+	s := testServeUDP(t, h, testClient)
+	m := s.ask(t, testAsk(t, "example.com.", testOfType(dnsmessage.TypeALL)).query, testServer)
+	testExpectNo(t, m, ipv4)
+	testExpectNo(t, m, ipv6)
+	if len(m.Answers) != 0 {
+		t.Errorf("answers of ANY = %v, want none", m.Answers)
 	}
 }
