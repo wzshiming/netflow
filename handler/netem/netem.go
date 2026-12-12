@@ -9,13 +9,22 @@
 //
 //	mux.Handle("tcp", "", &netem.Handler{
 //		Next: &tcp.Handler{},
-//		Up:   netem.Profile{Latency: 40 * time.Millisecond, Rate: 1 << 20},
-//		Down: netem.Profile{Latency: 40 * time.Millisecond, Rate: 4 << 20},
+//		Link: netem.Link{
+//			Up:   netem.Profile{Latency: 40 * time.Millisecond, Rate: 1 << 20},
+//			Down: netem.Profile{Latency: 40 * time.Millisecond, Rate: 4 << 20},
+//		},
 //	})
 //
-// Each direction of a link, Up from the client to the target and Down back,
-// has a [Profile], which the flows of a Handler each emulate on their own:
-// two flows do not share the rate of a direction.
+// A [Link] has a [Profile] for each direction, Up from the client to the
+// target and Down back, which the flows of a Handler each emulate on their
+// own: two flows do not share the rate of a direction. The variables of the
+// package, such as [LTE] and [Satellite], are links of common kinds.
+//
+// A Link also emulates the way from a relay on to the targets, which the conns
+// its DialContext dials and the sockets its ListenPacket opens come across,
+// Up the direction from the relay to the remote:
+//
+//	mux.Handle("tcp", "", &tcp.Handler{DialContext: netem.Satellite.DialContext(nil)})
 //
 // # Streams and datagrams
 //
@@ -27,8 +36,12 @@
 // a delay of each direction: the flow is accepted that much later, which a
 // capture that rejects a flow left unanswered too long may not wait for.
 //
-// The datagrams of a UDP session and the messages of an ICMP echo session go
-// one by one, each delayed on its own, so that Jitter reorders them, and are
+// A dialled conn takes the round trip of its handshake as well, when its
+// network is "tcp", "tcp4", "tcp6" or "unix": its dial returns that much
+// later.
+//
+// The datagrams of a UDP session and the messages of an ICMP echo session, and
+// of the conns dialled and sockets opened on other networks, go one by one, each delayed on its own, so that Jitter reorders them, and are
 // lost, duplicated and reordered as their Profile tells. A direction holding
 // Buffer bytes not yet delivered drops a datagram that would hold more, where
 // a stream waits for room.
@@ -43,6 +56,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/connwrap"
 	"github.com/wzshiming/netflow/internal/positive"
 )
 
@@ -115,9 +129,84 @@ func (p Profile) segment() int {
 	return int(max(1500, min(p.Rate/100, 1<<20)))
 }
 
-// A Handler serves each flow with Next as though it came across a link, Up
-// the direction from the client to the target and Down back. It rejects every
-// flow if Next is nil.
+// A Link is a link both ways: Up from the client of a flow, or the relay
+// that dials, to the target, and Down back. Its zero value delivers at once
+// and loses nothing.
+type Link struct {
+	// Up is the direction from the client to the target, Down that from
+	// the target to the client.
+	Up, Down Profile
+
+	// Source, if not nil, is where the jitter, losses, duplicates and
+	// reorders of the link are drawn from, for runs that can be repeated:
+	// draws of the flows or conns served at once still come in any order.
+	// If nil, they are drawn at random. A Source is not safe for concurrent
+	// use: one serves one Handler, or the conns of one DialContext or
+	// ListenPacket.
+	Source rand.Source
+}
+
+// handshake returns how long the handshake of a stream takes: a round trip.
+func (l Link) handshake(r *random) time.Duration {
+	return l.Up.delay(r) + l.Down.delay(r)
+}
+
+// DialContext returns a function that dials with dial, a conn of the zero
+// [net.Dialer] if nil, each conn it dials coming across the link: what is
+// written to it goes Up, what is read from it comes Down. The dial of a stream
+// returns once the round trip of its handshake passed, unless ctx ends first.
+//
+// A conn closed has what was written to it delivered still, for at most 30
+// seconds, as a socket closed does, and is then closed itself.
+func (l Link) DialContext(dial netflow.DialFunc) netflow.DialFunc {
+	dial = connwrap.DialOrZero(dial)
+	r := newRandom(l.Source)
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		stream := streamNetwork(network)
+		if stream {
+			if err := sleep(ctx, l.handshake(r)); err != nil {
+				return nil, err
+			}
+		}
+		under, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		c := newConn(under, nil, stream, newLink(l.Down, stream, r), newLink(l.Up, stream, r), true)
+		return c.exposed(), nil
+	}
+}
+
+// ListenPacket returns a function that opens a packet socket with listen, a
+// socket of the zero [net.ListenConfig] if nil, each socket it opens coming
+// across the link: what it sends goes Up, what it receives comes Down.
+//
+// A socket closed has what was sent on it delivered still, for at most 30
+// seconds, and is then closed itself.
+func (l Link) ListenPacket(listen netflow.ListenPacketFunc) netflow.ListenPacketFunc {
+	listen = connwrap.ListenPacketOrZero(listen)
+	r := newRandom(l.Source)
+	return func(ctx context.Context, network, address string) (net.PacketConn, error) {
+		pc, err := listen(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		c := newConn(packetOnly{pc}, pc, false, newLink(l.Down, false, r), newLink(l.Up, false, r), true)
+		return packetConn{c}, nil
+	}
+}
+
+// streamNetwork reports whether the conns of network carry a stream, as those of tcp and unix do, rather than datagrams.
+func streamNetwork(network string) bool {
+	switch network {
+	case "tcp", "tcp4", "tcp6", "unix":
+		return true
+	}
+	return false
+}
+
+// A Handler serves each flow with Next as though it came across Link. It
+// rejects every flow if Next is nil.
 //
 // A Handler must not be copied after first use, and its fields must not be
 // changed once it serves a flow.
@@ -125,17 +214,11 @@ type Handler struct {
 	// Next serves the flows, each through the link.
 	Next netflow.Handler
 
-	// Up is the direction from the client to the target, Down that from
-	// the target to the client.
-	Up, Down Profile
-
-	// Source, if not nil, is where the Handler draws the jitter, losses,
-	// duplicates and reorders of every flow from, for runs that can be
-	// repeated. If nil, they are drawn at random.
-	Source rand.Source
+	// Link is the link between the client of a flow and its target.
+	Link Link
 
 	once   sync.Once
-	random random
+	random *random
 }
 
 // ServeFlow serves f with Next, the conn of f that Next accepts carrying what
@@ -151,16 +234,12 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		f.Reject()
 		return
 	}
-	h.once.Do(func() {
-		if h.Source != nil {
-			h.random.r = rand.New(h.Source)
-		}
-	})
+	h.once.Do(func() { h.random = newRandom(h.Link.Source) })
 	stream := f.Network() == "tcp"
 	var accepted atomic.Pointer[conn]
 	h.Next.ServeFlow(ctx, netflow.WrapFlow(f, func(f netflow.Flow) (net.Conn, error) {
 		if stream {
-			if err := sleep(ctx, h.Up.delay(&h.random)+h.Down.delay(&h.random)); err != nil {
+			if err := sleep(ctx, h.Link.handshake(h.random)); err != nil {
 				return nil, err
 			}
 		}
@@ -168,7 +247,11 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		if err != nil {
 			return nil, err
 		}
-		c := newConn(under, stream, newLink(h.Up, stream, &h.random), newLink(h.Down, stream, &h.random))
+		var packet net.PacketConn
+		if !stream {
+			packet, _ = under.(net.PacketConn)
+		}
+		c := newConn(under, packet, stream, newLink(h.Link.Up, stream, h.random), newLink(h.Link.Down, stream, h.random), false)
 		accepted.Store(c)
 		return c.exposed(), nil
 	}))
@@ -192,10 +275,17 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// random draws from the Source of a Handler, or at random without one.
+// random draws from the Source of a Link, or at random without one.
 type random struct {
 	mu sync.Mutex
 	r  *rand.Rand
+}
+
+func newRandom(src rand.Source) *random {
+	if src == nil {
+		return &random{}
+	}
+	return &random{r: rand.New(src)}
 }
 
 func (r *random) float64() float64 {

@@ -86,8 +86,10 @@ func TestStreamHandshakeAndLatency(t *testing.T) {
 		})
 		h := &netem.Handler{
 			Next: echo,
-			Up:   netem.Profile{Latency: 30 * time.Millisecond},
-			Down: netem.Profile{Latency: 20 * time.Millisecond},
+			Link: netem.Link{
+				Up:   netem.Profile{Latency: 30 * time.Millisecond},
+				Down: netem.Profile{Latency: 20 * time.Millisecond},
+			},
 		}
 		done := serve(t.Context(), h, flowtest.NewFlow("tcp", targetAddr, clientAddr, server))
 
@@ -128,7 +130,7 @@ func TestStreamRate(t *testing.T) {
 			received = time.Since(start)
 			conn.Close()
 		})
-		h := &netem.Handler{Next: next, Up: netem.Profile{Rate: 1000}}
+		h := &netem.Handler{Next: next, Link: netem.Link{Up: netem.Profile{Rate: 1000}}}
 		done := serve(t.Context(), h, flowtest.NewFlow("tcp", targetAddr, clientAddr, server))
 
 		sent := bytes.Repeat([]byte("x"), 3000)
@@ -157,9 +159,11 @@ func TestStreamJitterKeepsOrder(t *testing.T) {
 			conn.Close()
 		})
 		h := &netem.Handler{
-			Next:   next,
-			Up:     netem.Profile{Latency: 50 * time.Millisecond, Jitter: 40 * time.Millisecond},
-			Source: rand.NewPCG(1, 2),
+			Next: next,
+			Link: netem.Link{
+				Up:     netem.Profile{Latency: 50 * time.Millisecond, Jitter: 40 * time.Millisecond},
+				Source: rand.NewPCG(1, 2),
+			},
 		}
 		done := serve(t.Context(), h, flowtest.NewFlow("tcp", targetAddr, clientAddr, server))
 
@@ -184,8 +188,10 @@ func TestStreamHalfClosesThroughTCPHandler(t *testing.T) {
 		remote, dialled := duplex()
 		h := &netem.Handler{
 			Next: &tcp.Handler{DialContext: func(context.Context, string, string) (net.Conn, error) { return dialled, nil }},
-			Up:   netem.Profile{Latency: 10 * time.Millisecond},
-			Down: netem.Profile{Latency: 10 * time.Millisecond},
+			Link: netem.Link{
+				Up:   netem.Profile{Latency: 10 * time.Millisecond},
+				Down: netem.Profile{Latency: 10 * time.Millisecond},
+			},
 		}
 		done := serve(t.Context(), h, flowtest.NewFlow("tcp", targetAddr, clientAddr, server))
 
@@ -214,7 +220,7 @@ func TestStreamDeliversWhatIsOnTheWayOnceNextReturns(t *testing.T) {
 			}
 			conn.Write([]byte("bye"))
 		})
-		h := &netem.Handler{Next: next, Down: netem.Profile{Latency: 100 * time.Millisecond}}
+		h := &netem.Handler{Next: next, Link: netem.Link{Down: netem.Profile{Latency: 100 * time.Millisecond}}}
 		done := serve(t.Context(), h, flowtest.NewFlow("tcp", targetAddr, clientAddr, server))
 
 		got, err := io.ReadAll(client)
@@ -244,7 +250,7 @@ func TestStreamReadDeadlineWinsOverWhatIsOnTheWay(t *testing.T) {
 			_, readErr = conn.Read(make([]byte, 16))
 			readAt = time.Since(start)
 		})
-		h := &netem.Handler{Next: next, Up: netem.Profile{Latency: time.Second}}
+		h := &netem.Handler{Next: next, Link: netem.Link{Up: netem.Profile{Latency: time.Second}}}
 		done := serve(t.Context(), h, flowtest.NewFlow("tcp", targetAddr, clientAddr, server))
 		client.Write([]byte("late"))
 		<-done
@@ -268,7 +274,7 @@ func TestHandshakeLeftUnansweredWhenCtxEnds(t *testing.T) {
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 		defer cancel()
-		h := &netem.Handler{Next: next, Up: netem.Profile{Latency: time.Second}}
+		h := &netem.Handler{Next: next, Link: netem.Link{Up: netem.Profile{Latency: time.Second}}}
 		h.ServeFlow(ctx, f)
 		if !errors.Is(acceptErr, context.DeadlineExceeded) {
 			t.Fatalf("Accept = %v, want %v", acceptErr, context.DeadlineExceeded)
@@ -317,7 +323,7 @@ func TestDatagramLoss(t *testing.T) {
 		s := flowtest.NewSession(clientAddr, targetAddr)
 		sendDatagrams(s, 1000)
 		next := &countDatagrams{}
-		h := &netem.Handler{Next: next, Up: netem.Profile{Loss: 0.25}, Source: rand.NewPCG(1, 2)}
+		h := &netem.Handler{Next: next, Link: netem.Link{Up: netem.Profile{Loss: 0.25}, Source: rand.NewPCG(1, 2)}}
 		h.ServeFlow(t.Context(), flowtest.NewFlow("udp", targetAddr, clientAddr, s))
 		if got := len(next.got); got < 650 || got > 850 {
 			t.Fatalf("%d of 1000 datagrams arrived with a loss of 25%%", got)
@@ -330,7 +336,7 @@ func TestDatagramDuplicate(t *testing.T) {
 		s := flowtest.NewSession(clientAddr, targetAddr)
 		sent := sendDatagrams(s, 10)
 		next := &countDatagrams{}
-		h := &netem.Handler{Next: next, Up: netem.Profile{Duplicate: 1}}
+		h := &netem.Handler{Next: next, Link: netem.Link{Up: netem.Profile{Duplicate: 1}}}
 		h.ServeFlow(t.Context(), flowtest.NewFlow("udp", targetAddr, clientAddr, s))
 		var want []string
 		for _, d := range sent {
@@ -348,9 +354,11 @@ func TestDatagramReorder(t *testing.T) {
 		sent := sendDatagrams(s, 100)
 		next := &countDatagrams{}
 		h := &netem.Handler{
-			Next:   next,
-			Up:     netem.Profile{Latency: 100 * time.Millisecond, Reorder: 0.5},
-			Source: rand.NewPCG(1, 2),
+			Next: next,
+			Link: netem.Link{
+				Up:     netem.Profile{Latency: 100 * time.Millisecond, Reorder: 0.5},
+				Source: rand.NewPCG(1, 2),
+			},
 		}
 		h.ServeFlow(t.Context(), flowtest.NewFlow("udp", targetAddr, clientAddr, s))
 		if len(next.got) != len(sent) {
@@ -369,7 +377,7 @@ func TestDatagramBufferDropsWhatDoesNotFit(t *testing.T) {
 			s.Send(make([]byte, 1000), targetAddr)
 		}
 		next := &countDatagrams{}
-		h := &netem.Handler{Next: next, Up: netem.Profile{Rate: 1000, Buffer: 3000}}
+		h := &netem.Handler{Next: next, Link: netem.Link{Up: netem.Profile{Rate: 1000, Buffer: 3000}}}
 		h.ServeFlow(t.Context(), flowtest.NewFlow("udp", targetAddr, clientAddr, s))
 		if got := len(next.got); got != 3 {
 			t.Fatalf("%d datagrams of 1000 bytes arrived through a buffer of 3000, want 3", got)
@@ -390,7 +398,7 @@ func TestDatagramReplyLatencyAndSource(t *testing.T) {
 			defer conn.Close()
 			conn.(net.PacketConn).WriteTo([]byte("hi"), net.UDPAddrFromAddrPort(other))
 		})
-		h := &netem.Handler{Next: next, Down: netem.Profile{Latency: 70 * time.Millisecond}}
+		h := &netem.Handler{Next: next, Link: netem.Link{Down: netem.Profile{Latency: 70 * time.Millisecond}}}
 		done := serve(t.Context(), h, flowtest.NewFlow("udp", targetAddr, clientAddr, s))
 		b, from, ok := s.NextReply(time.Second)
 		if !ok || string(b) != "hi" || from != other {
@@ -410,8 +418,10 @@ func TestICMPEcho(t *testing.T) {
 		start := time.Now()
 		h := &netem.Handler{
 			Next: icmp.Echo{IdleTimeout: time.Second},
-			Up:   netem.Profile{Latency: 10 * time.Millisecond},
-			Down: netem.Profile{Latency: 20 * time.Millisecond},
+			Link: netem.Link{
+				Up:   netem.Profile{Latency: 10 * time.Millisecond},
+				Down: netem.Profile{Latency: 20 * time.Millisecond},
+			},
 		}
 		done := serve(t.Context(), h, flowtest.NewFlow("icmp", netip.AddrPortFrom(targetAddr.Addr(), 0), clientAddr, server))
 		request := []byte{8, 0, 0, 0, 0, 1, 0, 1, 'p', 'i', 'n', 'g'}
