@@ -4,6 +4,11 @@
 // DNS keeps working through a proxy that only carries TCP, and keeps the
 // replies to answer later queries itself, also while the upstream is down.
 //
+// How it answers can be customised with a chain of [Middleware], each of which
+// may answer a query itself, change it, as to ask other servers, or change the
+// reply; [FilterA] and [FilterAAAA] are two, keeping the IPv4 or the IPv6
+// addresses back from the clients.
+//
 // Register a [Handler] on a [netflow.ServeMux] for both networks at the DNS
 // port; the package registers nothing itself:
 //
@@ -18,7 +23,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
-	"strings"
+	"slices"
 	"sync"
 	"time"
 
@@ -109,9 +114,24 @@ type Handler struct {
 	// lifetime.
 	MaxStale time.Duration
 
+	// Middleware wraps, in turn, the Resolver that answers each query from
+	// the cache and the upstream servers, the first outermost: it gets the
+	// query first and the reply last. It is how a Handler is customised:
+	// each may answer a query itself, as [FilterAAAA] does, change it before
+	// it passes it on, as to ask other servers, or change the reply. The
+	// cache keeps the replies of the upstream servers as they came, before
+	// any Middleware changed them.
+	//
+	// Middleware must be set before the Handler serves a flow.
+	Middleware []Middleware
+
 	// sized guards the one copy of CacheSize and MaxStale into cache, which the first flow makes.
 	sized sync.Once
 	cache cache
+
+	// chained guards chain, the Resolver of Middleware, which the first query builds.
+	chained sync.Once
+	chain   Resolver
 
 	// mu guards flows, the number of flows being served, links, the upstream conns by address, which last until no flow is served, flights, the DNS queries being asked upstream, and failed, when each server that failed to answer last did.
 	mu      sync.Mutex
@@ -121,12 +141,12 @@ type Handler struct {
 	failed  map[string]time.Time
 }
 
-// mirrored returns the upstream of a query sent to the server at addressed: the name the cache keeps its replies under and the addresses of its servers.
-func (h *Handler) mirrored(addressed string) (upstream string, servers []string) {
+// upstreams returns the servers to ask a query sent to the server at addressed, a slice a Resolver can append to without changing Upstreams.
+func (h *Handler) upstreams(addressed string) []string {
 	if len(h.Upstreams) == 0 {
-		return addressed, []string{addressed}
+		return []string{addressed}
 	}
-	return strings.Join(h.Upstreams, " "), h.Upstreams
+	return slices.Clip(h.Upstreams)
 }
 
 // answers returns the cache of h, sized by CacheSize.
@@ -272,8 +292,7 @@ func (s *session) serveUDP(ctx context.Context, pc net.PacketConn) {
 			continue
 		}
 		query := bytes.Clone(buf[:n])
-		upstream, servers := s.h.mirrored(server.AddrPort().String())
-		s.dispatch(ctx, upstream, servers, query, false, func(reply []byte) error {
+		s.dispatch(ctx, server.AddrPort().String(), query, false, func(reply []byte) error {
 			_, err := pc.WriteTo(fit(reply, query), server)
 			return err
 		})
@@ -282,14 +301,13 @@ func (s *session) serveUDP(ctx context.Context, pc net.PacketConn) {
 
 // serveTCP answers each length-framed message of conn, which the client dialled to the server at addressed, in the order the answers come, and returns once the client closed its side and has them all.
 func (s *session) serveTCP(ctx context.Context, conn net.Conn, addressed string) {
-	upstream, servers := s.h.mirrored(addressed)
 	var writing sync.Mutex
 	for {
 		query, err := readFrame(conn)
 		if err != nil {
 			break
 		}
-		if !s.dispatch(ctx, upstream, servers, query, true, func(reply []byte) error {
+		if !s.dispatch(ctx, addressed, query, true, func(reply []byte) error {
 			writing.Lock()
 			defer writing.Unlock()
 			return writeFrame(conn, reply)
@@ -303,7 +321,7 @@ func (s *session) serveTCP(ctx context.Context, conn net.Conn, addressed string)
 // dispatch answers query on a worker holding a slot, writing the reply with write, touching s once it is written, and then refreshing a stale reply.
 // Over a stream it waits for a slot until ctx ends, and a failed write ends s; else a query finding no slot is dropped, and a failed write loses only its reply.
 // It reports whether query got a slot.
-func (s *session) dispatch(ctx context.Context, upstream string, servers []string, query []byte, stream bool, write func(reply []byte) error) bool {
+func (s *session) dispatch(ctx context.Context, addressed string, query []byte, stream bool, write func(reply []byte) error) bool {
 	s.touch()
 	if stream {
 		select {
@@ -320,7 +338,7 @@ func (s *session) dispatch(ctx context.Context, upstream string, servers []strin
 	}
 	s.workers.Go(func() {
 		defer func() { <-s.slots }()
-		reply, refresh := s.h.answer(ctx, upstream, servers, query)
+		reply, refresh := s.h.answer(ctx, addressed, query)
 		if reply == nil {
 			return
 		}

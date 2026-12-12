@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
+	"strings"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -15,15 +16,14 @@ const (
 	typeAXFR dnsmessage.Type = 252
 )
 
-// answer returns the reply to message, which a client sent to be answered by upstream, whose servers are at servers, or nil for none: to a message too short for a header or marked a response, and once ctx ended.
-// A DNS query, as queryID tells, is answered from the cache if a reply kept there answers it, fresh or stale, and else by upstream, whose reply the cache then keeps; of the clients asking the same at once one asks upstream and the others wait for its reply.
-// refresh, if not nil, is for the caller to call once the client has the reply, a stale one: it asks upstream for the reply to take its place, within ctx.
-// Any other request is refused.
-func (h *Handler) answer(ctx context.Context, upstream string, servers []string, message []byte) (reply []byte, refresh func()) {
+// answer returns the reply to message, which a client sent to the server at addressed, or nil for none: to a message too short for a header or marked a response, and once ctx ended.
+// A standard query of one question, as queryKey tells, gets what the Resolver of h makes of it, SERVFAIL if that fails; any other request is refused.
+// refresh, if not nil, is for the caller to call once the client has the reply, a stale one of the cache: it asks upstream for the reply to take its place, within ctx.
+func (h *Handler) answer(ctx context.Context, addressed string, message []byte) (reply []byte, refresh func()) {
 	if len(message) < 12 || message[2]&0x80 != 0 {
 		return nil, nil
 	}
-	id, k, ok := queryKey(message)
+	_, k, ok := queryKey(message)
 	switch {
 	case message[2]&0x78 != 0:
 		return failure(ctx, message, dnsmessage.RCodeNotImplemented, false), nil
@@ -32,15 +32,42 @@ func (h *Handler) answer(ctx context.Context, upstream string, servers []string,
 	case k.typ == typeAXFR || k.typ == typeIXFR:
 		return failure(ctx, message, dnsmessage.RCodeRefused, k.edns), nil
 	}
+	q := &Query{Message: message, Server: addressed, Upstreams: h.upstreams(addressed)}
+	var slot refreshSlot
+	reply, err := h.resolver().Resolve(context.WithValue(ctx, refreshKey{}, &slot), q)
+	if err != nil {
+		return failure(ctx, message, dnsmessage.RCodeServerFailure, k.edns), nil
+	}
+	if ctx.Err() != nil {
+		return nil, nil
+	}
+	if r := slot.Load(); r != nil {
+		refresh = func() { (*r)(ctx) }
+	}
+	return reply, refresh
+}
+
+// mirror is the Resolver a Handler wraps in its Middleware: it answers q from the cache if a reply kept there answers it, fresh or stale, and else by the Upstreams of q, whose reply the cache then keeps; of the clients asking the same at once one asks upstream and the others wait for its reply.
+// A stale reply that is due to be replaced leaves the refresh that asks upstream for a new one in ctx, for answer to call.
+func (h *Handler) mirror(ctx context.Context, q *Query) ([]byte, error) {
+	id, k, ok := queryKey(q.Message)
+	if !ok {
+		return nil, errQuery
+	}
+	if len(q.Upstreams) == 0 {
+		return nil, errNoUpstream
+	}
+	message, servers := q.Message, q.Upstreams
+	upstream := strings.Join(servers, " ")
 	c := h.answers()
 	if reply, ok := c.get(upstream, k, message); ok {
 		return reply, nil
 	}
 	if reply, due, ok := c.stale(upstream, k, message); ok {
-		if !due {
-			return reply, nil
+		if due {
+			setRefresh(ctx, func(ctx context.Context) { h.ask(ctx, upstream, servers, id, k, message) })
 		}
-		return reply, func() { h.ask(ctx, upstream, servers, id, k, message) }
+		return reply, nil
 	}
 	if c.limit() > 0 {
 		at := origin{upstream, k}
@@ -51,7 +78,7 @@ func (h *Handler) answer(ctx context.Context, upstream string, servers []string,
 			select {
 			case <-landed:
 			case <-ctx.Done():
-				return nil, nil
+				return nil, ctx.Err()
 			}
 			// A reply the cache did not keep answers only the query it was sent for.
 			if reply, ok := c.get(upstream, k, message); ok {
@@ -59,11 +86,7 @@ func (h *Handler) answer(ctx context.Context, upstream string, servers []string,
 			}
 		}
 	}
-	reply, err := h.ask(ctx, upstream, servers, id, k, message)
-	if err != nil {
-		return failure(ctx, message, dnsmessage.RCodeServerFailure, k.edns), nil
-	}
-	return reply, nil
+	return h.ask(ctx, upstream, servers, id, k, message)
 }
 
 // ask returns what upstream, whose servers are at servers, replies to query, a DNS query of id and key k, within IdleTimeout and ctx, and has the cache keep it; a reply that fails, as one the cache cannot keep, leaves the reply kept before in its place.
@@ -174,19 +197,7 @@ func failure(ctx context.Context, request []byte, rcode dnsmessage.RCode, edns b
 	if ctx.Err() != nil {
 		return nil
 	}
-	var p dnsmessage.Parser
-	asked, err := p.Start(request)
-	if err != nil {
-		return nil
-	}
-	m := dnsmessage.Message{Header: dnsmessage.Header{ID: asked.ID, Response: true, OpCode: asked.OpCode, RecursionDesired: asked.RecursionDesired, RecursionAvailable: true, CheckingDisabled: asked.CheckingDisabled, RCode: rcode}}
-	if questions, err := p.AllQuestions(); err == nil {
-		m.Questions = questions
-	}
-	if edns {
-		m.Additionals = []dnsmessage.Resource{opt()}
-	}
-	reply, err := m.Pack()
+	reply, err := packReply(request, rcode, edns, nil)
 	if err != nil {
 		return nil
 	}
