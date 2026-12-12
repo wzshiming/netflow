@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/http/httptest"
@@ -13,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/net/quic"
+	"github.com/quic-go/quic-go"
 
 	"github.com/wzshiming/netflow/flowtest"
 )
@@ -27,8 +28,8 @@ var (
 	testOther  = netip.MustParseAddrPort("[2001:db8::1]:8853")
 )
 
-// testConfigs returns the config of a server and that of a client trusting its certificate, which names example.com.
-func testConfigs(t *testing.T) (server, client *quic.Config) {
+// testConfigs returns the TLS config of a server and that of a client trusting its certificate, which names example.com.
+func testConfigs(t *testing.T) (server, client *tls.Config) {
 	t.Helper()
 	// The test server only lends its certificate.
 	ts := httptest.NewUnstartedServer(nil)
@@ -36,12 +37,12 @@ func testConfigs(t *testing.T) (server, client *quic.Config) {
 	t.Cleanup(ts.Close)
 	roots := x509.NewCertPool()
 	roots.AddCert(ts.Certificate())
-	server = &quic.Config{TLSConfig: &tls.Config{Certificates: ts.TLS.Certificates, NextProtos: []string{"echo"}}}
-	client = &quic.Config{TLSConfig: &tls.Config{RootCAs: roots, ServerName: "example.com", NextProtos: []string{"echo"}}}
+	server = &tls.Config{Certificates: ts.TLS.Certificates, NextProtos: []string{"echo"}}
+	client = &tls.Config{RootCAs: roots, ServerName: "example.com", NextProtos: []string{"echo"}}
 	return server, client
 }
 
-// clientSocket is the socket of the client of a session, as a [net.PacketConn] for its QUIC endpoint: what it writes the session sends, and it reads what the handler replies.
+// clientSocket is the socket of the client of a session, as a [net.PacketConn] for its QUIC transport: what it writes the session sends, and it reads what the handler replies.
 type clientSocket struct {
 	session   *flowtest.Session
 	closed    chan struct{}
@@ -78,30 +79,30 @@ func (c *clientSocket) Close() error {
 }
 
 func (c *clientSocket) LocalAddr() net.Addr              { return net.UDPAddrFromAddrPort(testClient) }
+func (c *clientSocket) SetReadBuffer(int) error          { return nil }
+func (c *clientSocket) SetWriteBuffer(int) error         { return nil }
 func (c *clientSocket) SetDeadline(time.Time) error      { return nil }
 func (c *clientSocket) SetReadDeadline(time.Time) error  { return nil }
 func (c *clientSocket) SetWriteDeadline(time.Time) error { return nil }
 
-// testEnv is a Handler serving one session: endpoint is the QUIC endpoint of its client, on the one socket of the session.
+// testEnv is a Handler serving one session: transport is the QUIC transport of its client, on the one socket of the session.
 type testEnv struct {
-	flow     *flowtest.Flow
-	session  *flowtest.Session
-	endpoint *quic.Endpoint
-	config   *quic.Config
-	cancel   context.CancelFunc
-	done     chan struct{}
+	flow      *flowtest.Flow
+	session   *flowtest.Session
+	transport *quic.Transport
+	config    *tls.Config
+	cancel    context.CancelFunc
+	done      chan struct{}
 }
 
 // testServe serves h a flow of network from testClient to testTarget until the test ends; config is that of the client.
-func testServe(t *testing.T, h *Handler, network string, config *quic.Config) *testEnv {
+func testServe(t *testing.T, h *Handler, network string, config *tls.Config) *testEnv {
 	t.Helper()
 	session := flowtest.NewSession(testClient, testTarget)
-	endpoint, err := quic.NewEndpoint(&clientSocket{session: session, closed: make(chan struct{})}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	socket := &clientSocket{session: session, closed: make(chan struct{})}
+	transport := &quic.Transport{Conn: socket}
 	ctx, cancel := context.WithCancel(context.Background())
-	env := &testEnv{flow: flowtest.NewFlow(network, testTarget, testClient, session), session: session, endpoint: endpoint, config: config, cancel: cancel, done: make(chan struct{})}
+	env := &testEnv{flow: flowtest.NewFlow(network, testTarget, testClient, session), session: session, transport: transport, config: config, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(env.done)
 		h.ServeFlow(ctx, env.flow)
@@ -109,10 +110,9 @@ func testServe(t *testing.T, h *Handler, network string, config *quic.Config) *t
 	t.Cleanup(func() {
 		cancel()
 		env.wait(t, "its ctx ending")
-		// The client waits for no server that is gone.
-		closed, end := context.WithCancel(context.Background())
-		end()
-		endpoint.Close(closed)
+		// Closing the socket ends the reads of the transport, which its Close waits for.
+		socket.Close()
+		transport.Close()
 	})
 	return env
 }
@@ -132,7 +132,7 @@ func (env *testEnv) dial(t *testing.T, target netip.AddrPort) *quic.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
-	conn, err := env.endpoint.Dial(ctx, "udp", target.String(), env.config)
+	conn, err := env.transport.Dial(ctx, net.UDPAddrFromAddrPort(target), env.config, nil)
 	if err != nil {
 		t.Fatalf("dial of %v: %v", target, err)
 	}
@@ -144,19 +144,16 @@ func ask(t *testing.T, conn *quic.Conn, line string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
-	stream, err := conn.NewStream(ctx)
+	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stream.Close()
-	stream.SetReadContext(ctx)
-	stream.SetWriteContext(ctx)
+	defer stream.CancelRead(0)
+	stream.SetDeadline(time.Now().Add(testWait))
 	if _, err := fmt.Fprintln(stream, line); err != nil {
 		t.Fatal(err)
 	}
-	if err := stream.Flush(); err != nil {
-		t.Fatal(err)
-	}
+	stream.Close()
 	answer, err := bufio.NewReader(stream).ReadString('\n')
 	if err != nil {
 		t.Fatalf("answer to %q: %q, %v", line, answer, err)
@@ -189,11 +186,17 @@ func echoAddrs(ctx context.Context, conn *quic.Conn) {
 	})
 }
 
+// addrPort returns the address and port of the UDP address a.
+func addrPort(a net.Addr) netip.AddrPort {
+	ap := a.(*net.UDPAddr).AddrPort()
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+}
+
 func TestServesTheConnsOfASessionWithServeConn(t *testing.T) {
 	serverConfig, clientConfig := testConfigs(t)
 	states := make(chan tls.ConnectionState, 1)
-	h := &Handler{Config: serverConfig, ServeConn: func(ctx context.Context, conn *quic.Conn) {
-		states <- conn.ConnectionState()
+	h := &Handler{TLSConfig: serverConfig, ServeConn: func(ctx context.Context, conn *quic.Conn) {
+		states <- conn.ConnectionState().TLS
 		echoAddrs(ctx, conn)
 	}}
 	env := testServe(t, h, "udp", clientConfig)
@@ -207,7 +210,7 @@ func TestServesTheConnsOfASessionWithServeConn(t *testing.T) {
 	if state := <-states; !state.HandshakeComplete || state.ServerName != "example.com" || state.NegotiatedProtocol != "echo" {
 		t.Errorf("conn served: handshake complete %v, server name %q, protocol %q; want one after its handshake, for example.com and echo", state.HandshakeComplete, state.ServerName, state.NegotiatedProtocol)
 	}
-	if got := conn.RemoteAddr(); got != testTarget {
+	if got := addrPort(conn.RemoteAddr()); got != testTarget {
 		t.Errorf("the server answered the client from %v, want from %v", got, testTarget)
 	}
 	if !env.flow.Accepted() || env.flow.Rejected() {
@@ -218,7 +221,7 @@ func TestServesTheConnsOfASessionWithServeConn(t *testing.T) {
 // A session carries the datagrams of its client to any target: each target is served as an endpoint of its own, whatever its address and port.
 func TestServesEachTargetOfASession(t *testing.T) {
 	serverConfig, clientConfig := testConfigs(t)
-	env := testServe(t, &Handler{Config: serverConfig, ServeConn: echoAddrs}, "udp", clientConfig)
+	env := testServe(t, &Handler{TLSConfig: serverConfig, ServeConn: echoAddrs}, "udp", clientConfig)
 	first, second := env.dial(t, testTarget), env.dial(t, testOther)
 	again := env.dial(t, testTarget)
 	for _, tc := range []struct {
@@ -229,7 +232,7 @@ func TestServesEachTargetOfASession(t *testing.T) {
 		if got := ask(t, tc.conn, "hello"); got != want {
 			t.Errorf("answer on a conn to %v = %q, want %q", tc.target, got, want)
 		}
-		if got := tc.conn.RemoteAddr(); got != tc.target {
+		if got := addrPort(tc.conn.RemoteAddr()); got != tc.target {
 			t.Errorf("the server answered a conn to %v from %v", tc.target, got)
 		}
 	}
@@ -238,7 +241,7 @@ func TestServesEachTargetOfASession(t *testing.T) {
 // What is no QUIC is dropped, and the session goes on.
 func TestDropsTheDatagramsThatAreNoQUIC(t *testing.T) {
 	serverConfig, clientConfig := testConfigs(t)
-	env := testServe(t, &Handler{Config: serverConfig, ServeConn: echoAddrs}, "udp", clientConfig)
+	env := testServe(t, &Handler{TLSConfig: serverConfig, ServeConn: echoAddrs}, "udp", clientConfig)
 	for _, size := range []int{0, 1, 100, 1200, packetSize, packetSize + 1, 65507} {
 		env.session.Send(make([]byte, size), testTarget)
 	}
@@ -250,13 +253,10 @@ func TestDropsTheDatagramsThatAreNoQUIC(t *testing.T) {
 
 func TestClosesAConnOnceServeConnReturns(t *testing.T) {
 	serverConfig, clientConfig := testConfigs(t)
-	env := testServe(t, &Handler{Config: serverConfig, ServeConn: func(context.Context, *quic.Conn) {}}, "udp", clientConfig)
+	env := testServe(t, &Handler{TLSConfig: serverConfig, ServeConn: func(context.Context, *quic.Conn) {}}, "udp", clientConfig)
 	conn := env.dial(t, testTarget)
-	ctx, cancel := context.WithTimeout(context.Background(), testWait)
-	defer cancel()
-	// Wait tells how the server closed the conn, without an error, unless the client waits in vain.
-	if err := conn.Wait(ctx); ctx.Err() != nil {
-		t.Fatalf("Wait of the client's conn = %v, want it to tell that the server closed the conn", err)
+	if err := closedByServer(t, conn); err != nil {
+		t.Fatal(err)
 	}
 	// The session outlives its conns: the next one is served on it.
 	env.dial(t, testTarget)
@@ -268,7 +268,7 @@ func TestClosesAConnOnceServeConnReturns(t *testing.T) {
 func TestEndsASessionWithItsContext(t *testing.T) {
 	serverConfig, clientConfig := testConfigs(t)
 	served := make(chan context.Context, 1)
-	env := testServe(t, &Handler{Config: serverConfig, ServeConn: func(ctx context.Context, conn *quic.Conn) {
+	env := testServe(t, &Handler{TLSConfig: serverConfig, ServeConn: func(ctx context.Context, conn *quic.Conn) {
 		served <- ctx
 		echoAddrs(ctx, conn)
 	}}, "udp", clientConfig)
@@ -287,18 +287,31 @@ func TestEndsASessionWithItsContext(t *testing.T) {
 		t.Error("session left open after its ctx ended")
 	}
 	// The conn was closed, not left to idle: the client is told so.
-	wait, cancel := context.WithTimeout(context.Background(), testWait)
-	defer cancel()
-	if err := conn.Wait(wait); err == nil || wait.Err() != nil {
-		t.Errorf("Wait of the client's conn = %v, want the error of a conn the server closed", err)
+	if err := closedByServer(t, conn); err != nil {
+		t.Error(err)
 	}
+}
+
+// closedByServer waits for the client's conn to end, and tells why unless the server closed it.
+func closedByServer(t *testing.T, conn *quic.Conn) error {
+	t.Helper()
+	select {
+	case <-conn.Context().Done():
+	case <-time.After(testWait):
+		return fmt.Errorf("client's conn not closed within %v", testWait)
+	}
+	var appErr *quic.ApplicationError
+	if err := context.Cause(conn.Context()); !errors.As(err, &appErr) || !appErr.Remote || appErr.ErrorCode != 0 {
+		return fmt.Errorf("client's conn ended with %v, want the server to have closed it without an error", err)
+	}
+	return nil
 }
 
 // ServeFlow returns once the calls of ServeConn returned.
 func TestWaitsForServeConnToReturn(t *testing.T) {
 	serverConfig, clientConfig := testConfigs(t)
 	called, returning := make(chan struct{}), make(chan struct{})
-	env := testServe(t, &Handler{Config: serverConfig, ServeConn: func(ctx context.Context, _ *quic.Conn) {
+	env := testServe(t, &Handler{TLSConfig: serverConfig, ServeConn: func(ctx context.Context, _ *quic.Conn) {
 		close(called)
 		<-ctx.Done()
 		<-returning
@@ -318,7 +331,7 @@ func TestWaitsForServeConnToReturn(t *testing.T) {
 func TestEndsASessionThatIdles(t *testing.T) {
 	serverConfig, clientConfig := testConfigs(t)
 	served := make(chan context.Context, 1)
-	env := testServe(t, &Handler{Config: serverConfig, IdleTimeout: 500 * time.Millisecond, ServeConn: func(ctx context.Context, conn *quic.Conn) {
+	env := testServe(t, &Handler{TLSConfig: serverConfig, IdleTimeout: 500 * time.Millisecond, ServeConn: func(ctx context.Context, conn *quic.Conn) {
 		served <- ctx
 		echoAddrs(ctx, conn)
 	}}, "udp", clientConfig)
@@ -339,8 +352,8 @@ func TestDropsATargetThatIdlesAndServesItAnew(t *testing.T) {
 	serverConfig, clientConfig := testConfigs(t)
 	dropped := make(chan struct{})
 	var once sync.Once
-	env := testServe(t, &Handler{Config: serverConfig, IdleTimeout: 500 * time.Millisecond, ServeConn: func(ctx context.Context, conn *quic.Conn) {
-		if conn.LocalAddr() == testOther {
+	env := testServe(t, &Handler{TLSConfig: serverConfig, IdleTimeout: 500 * time.Millisecond, ServeConn: func(ctx context.Context, conn *quic.Conn) {
+		if addrPort(conn.LocalAddr()) == testOther {
 			context.AfterFunc(ctx, func() { once.Do(func() { close(dropped) }) })
 		}
 		echoAddrs(ctx, conn)
@@ -371,11 +384,11 @@ busy:
 
 func TestDropsTheDatagramsToOneMoreTargetThanMaxTargets(t *testing.T) {
 	serverConfig, clientConfig := testConfigs(t)
-	env := testServe(t, &Handler{Config: serverConfig, MaxTargets: 1, ServeConn: echoAddrs}, "udp", clientConfig)
+	env := testServe(t, &Handler{TLSConfig: serverConfig, MaxTargets: 1, ServeConn: echoAddrs}, "udp", clientConfig)
 	conn := env.dial(t, testTarget)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	if _, err := env.endpoint.Dial(ctx, "udp", testOther.String(), clientConfig); err == nil {
+	if _, err := env.transport.Dial(ctx, net.UDPAddrFromAddrPort(testOther), clientConfig, nil); err == nil {
 		t.Fatal("dial of a second target succeeded with MaxTargets 1")
 	}
 	if got, want := ask(t, conn, "hello"), fmt.Sprintf("hello from %v to %v", testClient, testTarget); got != want {
@@ -385,7 +398,7 @@ func TestDropsTheDatagramsToOneMoreTargetThanMaxTargets(t *testing.T) {
 
 func TestRejectsOtherNetworks(t *testing.T) {
 	serverConfig, clientConfig := testConfigs(t)
-	h := &Handler{Config: serverConfig, ServeConn: echoAddrs}
+	h := &Handler{TLSConfig: serverConfig, ServeConn: echoAddrs}
 	for _, network := range []string{"tcp", "icmp"} {
 		env := testServe(t, h, network, clientConfig)
 		env.wait(t, "serving a flow of another network")
@@ -399,9 +412,8 @@ func TestRejectsEveryFlowWithoutConfigOrServeConn(t *testing.T) {
 	serverConfig, clientConfig := testConfigs(t)
 	for name, h := range map[string]*Handler{
 		"zero":         {},
-		"no Config":    {ServeConn: echoAddrs},
 		"no TLSConfig": {Config: &quic.Config{}, ServeConn: echoAddrs},
-		"no ServeConn": {Config: serverConfig},
+		"no ServeConn": {TLSConfig: serverConfig},
 	} {
 		env := testServe(t, h, "udp", clientConfig)
 		env.wait(t, "serving a flow with a Handler that has "+name)
