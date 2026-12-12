@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
+	"time"
 
-	"golang.org/x/net/quic"
+	"github.com/quic-go/quic-go"
 
 	"github.com/wzshiming/netflow"
 	flowquic "github.com/wzshiming/netflow/handler/quic"
@@ -22,28 +24,22 @@ func Example() {
 	}
 
 	echo := func(stream *quic.Stream) {
-		// Close waits for the client to acknowledge what was written.
+		// Close ends what the server sends on the stream, once it copied
+		// what the client sent until it closed its side.
 		defer stream.Close()
-		buf := make([]byte, 4096)
-		for {
-			n, err := stream.Read(buf)
-			if n > 0 {
-				stream.Write(buf[:n])
-				stream.Flush()
-			}
-			if err != nil {
-				return
-			}
-		}
+		io.Copy(stream, stream)
 	}
 
 	h := &flowquic.Handler{
-		Config: &quic.Config{TLSConfig: &tls.Config{
+		TLSConfig: &tls.Config{
 			Certificates: []tls.Certificate{cert},
 			NextProtos:   []string{"echo"},
-		}},
+		},
+		Config: &quic.Config{KeepAlivePeriod: 15 * time.Second},
 		ServeConn: func(ctx context.Context, conn *quic.Conn) {
-			// The connection is served until its client closes it or ctx ends.
+			// The connection is served until its client closes it or ctx
+			// ends; what its streams have not sent once this returns is
+			// lost.
 			for {
 				stream, err := conn.AcceptStream(ctx)
 				if err != nil {
