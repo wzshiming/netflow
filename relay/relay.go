@@ -48,6 +48,12 @@ type Config struct {
 	// MaxStale, FailTimeout and CacheSize of the dns.Handler.
 	DNSIdle, DNSStale, DNSFailedFor time.Duration
 	DNSCacheSize                    int
+	// DNSMiddleware is the Middleware of the dns.Handler, which wraps how
+	// it answers each DNS query, the first outermost: it may answer a query
+	// itself, as dns.FilterAAAA does, change it, as to ask other servers,
+	// or change the reply. Unlike the other fields it can only be set in
+	// code.
+	DNSMiddleware []dns.Middleware
 	// TCPHalfCloseIdle is the HalfCloseTimeout of the tcp.Handler, UDPIdle
 	// the IdleTimeout of the udp.Handler.
 	TCPHalfCloseIdle, UDPIdle time.Duration
@@ -123,7 +129,7 @@ func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) 
 	}
 	m.Handle("tcp", "", &tcp.Handler{DialContext: dial, HalfCloseTimeout: c.TCPHalfCloseIdle})
 	m.Handle("udp", "", &udp.Handler{DialContext: dial, ListenPacket: listen, IdleTimeout: c.UDPIdle})
-	mirror := &dns.Handler{DialContext: dial, Upstreams: c.DNS, FailTimeout: c.DNSFailedFor, IdleTimeout: c.DNSIdle, CacheSize: c.DNSCacheSize, MaxStale: c.DNSStale}
+	mirror := &dns.Handler{DialContext: dial, Upstreams: c.DNS, FailTimeout: c.DNSFailedFor, IdleTimeout: c.DNSIdle, CacheSize: c.DNSCacheSize, MaxStale: c.DNSStale, Middleware: slices.Clone(c.DNSMiddleware)}
 	m.Handle("udp", ":53", mirror)
 	m.Handle("tcp", ":53", mirror)
 	if c.ReadyPort != 0 && len(ready) > 0 {
