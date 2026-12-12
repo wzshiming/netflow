@@ -1,11 +1,13 @@
 package sniff
 
 import (
+	"bytes"
 	"crypto/tls"
 	"io"
 	"net"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -27,82 +29,107 @@ func clientHello(t testing.TB, serverName string) []byte {
 	return append(header, body...)
 }
 
-// splitRecords splits the handshake of the one record b into records of at most size bytes each.
-func splitRecords(b []byte, size int) []byte {
-	header, msg := b[:5], b[5:]
-	var out []byte
-	for len(msg) > 0 {
-		n := min(size, len(msg))
-		out = append(out, header[0], header[1], header[2], byte(n>>8), byte(n))
-		out = append(out, msg[:n]...)
-		msg = msg[n:]
+func TestFindTheServerName(t *testing.T) {
+	hello := clientHello(t, "Example.COM")
+	for name, r := range map[string]io.Reader{
+		"whole":       bytes.NewReader(hello),
+		"byte a read": iotest.OneByteReader(bytes.NewReader(hello)),
+	} {
+		if domain := find(r); domain != "example.com" {
+			t.Errorf("%s: find = %q, want example.com", name, domain)
+		}
 	}
-	return out
+	for n := range len(hello) {
+		// sni stops reading once it read the server name, before the end of the ClientHello.
+		if domain := find(bytes.NewReader(hello[:n])); domain != "" && domain != "example.com" {
+			t.Fatalf("find of %d of the %d bytes of a ClientHello = %q, want none or example.com", n, len(hello), domain)
+		}
+	}
 }
 
-func TestParseTLSWaitsForTheWholeClientHello(t *testing.T) {
-	hello := clientHello(t, "Example.COM")
-	for _, records := range [][]byte{hello, splitRecords(hello, 1), splitRecords(hello, 100)} {
-		for n := 1; n < len(records); n++ {
-			if domain, done := parse(records[:n]); done {
-				t.Fatalf("parse of %d of the %d bytes of a ClientHello done with %q, want more read", n, len(records), domain)
+func TestFindWithoutServerName(t *testing.T) {
+	// An IP address is sent no server name.
+	if domain := find(bytes.NewReader(clientHello(t, "10.0.0.1"))); domain != "" {
+		t.Errorf("find = %q, want no domain", domain)
+	}
+}
+
+func TestFindTheHTTPHost(t *testing.T) {
+	for _, tt := range []struct{ request, want string }{
+		{"GET / HTTP/1.1\r\nAccept: */*\r\nHost: Example.com:8080\r\n\r\n", "example.com"},
+		{"OPTIONS * HTTP/1.1\r\nhost: example.org.\r\n\r\n", "example.org"},
+		{"GET / HTTP/1.1\r\nHost: 10.0.0.1\r\n\r\n", ""},
+		{"GET / HTTP/1.1\r\nHost: [::1]:80\r\n\r\n", ""},
+		{"GET / HTTP/1.1\r\nHost: no_t a domain\r\n\r\n", ""},
+		{"GET / HTTP/1.1\r\nAccept: */*\r\n\r\n", ""},
+		{"GET / HTTP/1.1\r\nAccept: */*\r\n", ""},
+	} {
+		for _, r := range []io.Reader{strings.NewReader(tt.request), iotest.OneByteReader(strings.NewReader(tt.request))} {
+			if domain := find(r); domain != tt.want {
+				t.Errorf("find(%q) = %q, want %q", tt.request, domain, tt.want)
 			}
 		}
-		if domain, done := parse(records); !done || domain != "example.com" {
-			t.Errorf("parse of a ClientHello = %q, %v; want example.com", domain, done)
+	}
+}
+
+// TestFindStopsAtOnceOnAnotherProtocol reads what tells no domain, then a reader that fails the test if read.
+func TestFindStopsAtOnceOnAnotherProtocol(t *testing.T) {
+	for _, b := range []string{"SSH-2.0-x\r\n", "\x00\x01", "GETX", "GE T", "OPTIONSX", "\x16\x02"} {
+		r := io.MultiReader(strings.NewReader(b), readerFunc(func([]byte) (int, error) {
+			t.Errorf("find(%q) read on", b)
+			return 0, io.EOF
+		}))
+		if domain := find(r); domain != "" {
+			t.Errorf("find(%q) = %q, want none", b, domain)
 		}
 	}
 }
 
-func TestParseTLSWithoutServerName(t *testing.T) {
-	// An IP address is sent no server name.
-	if domain, done := parse(clientHello(t, "10.0.0.1")); !done || domain != "" {
-		t.Errorf("parse = %q, %v; want no domain", domain, done)
-	}
-}
+type readerFunc func([]byte) (int, error)
 
-func TestParseGivesUpOnWhatTellsNoDomain(t *testing.T) {
-	for _, b := range []string{
-		"\x16\x02\x00\x00\x10",                 // not TLS 1.x
-		"\x16\x03\x01\x00\x00",                 // empty record
-		"\x16\x03\x01\x00\x04\x02\x00\x00\x00", // a ServerHello
-		"SSH-2.0-x\r\n",
-		"\x00\x01",
-		"GETX",
-		"GET / HTTP/1.1\r\nHost: no_t a domain\r\n\r\n",
-	} {
-		if domain, done := parse([]byte(b)); !done || domain != "" {
-			t.Errorf("parse(%q) = %q, %v; want done with no domain", b, domain, done)
-		}
-	}
-}
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
-func TestParseHTTPWaitsForTheHost(t *testing.T) {
-	request := "GET / HTTP/1.1\r\nAccept: */*\r\nHost: example.com\r\n\r\n"
-	end := strings.Index(request, "example.com") + len("example.com\r\n")
-	for n := 1; n < end; n++ {
-		if domain, done := parse([]byte(request[:n])); done {
-			t.Fatalf("parse(%q) done with %q, want more read", request[:n], domain)
-		}
-	}
-	if domain, done := parse([]byte(request[:end])); !done || domain != "example.com" {
-		t.Errorf("parse = %q, %v; want example.com", domain, done)
-	}
-	if _, done := parse([]byte("GET /" + strings.Repeat("a", maxHTTPHeader))); !done {
-		t.Error("parse of a request line longer than maxHTTPHeader not done")
-	}
-}
-
-func FuzzParse(f *testing.F) {
+func FuzzFind(f *testing.F) {
 	f.Add(clientHello(f, "example.com"))
 	f.Add([]byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		if len(b) == 0 {
-			return
-		}
-		domain, _ := parse(b)
+		domain := find(bytes.NewReader(b))
 		if domain != "" && domainName(domain) != domain {
-			t.Errorf("parse(%q) = %q, not a domain name", b, domain)
+			t.Errorf("find(%q) = %q, not a domain name", b, domain)
 		}
 	})
+}
+
+// sniLast returns the ClientHello record hello with its server_name extension moved to the end of its extensions, as a client that shuffles them may send it.
+func sniLast(t *testing.T, hello []byte) []byte {
+	t.Helper()
+	body := hello[9:]
+	sid := 2 + 32
+	off := sid + 1 + int(body[sid])
+	off += 2 + (int(body[off])<<8 | int(body[off+1]))
+	off += 1 + int(body[off])
+	extStart := off + 2
+	exts := body[extStart:]
+	var sni, rest []byte
+	for len(exts) > 0 {
+		n := 4 + (int(exts[2])<<8 | int(exts[3]))
+		if exts[0] == 0 && exts[1] == 0 {
+			sni = append(sni, exts[:n]...)
+		} else {
+			rest = append(rest, exts[:n]...)
+		}
+		exts = exts[n:]
+	}
+	if sni == nil {
+		t.Fatal("no server_name extension")
+	}
+	out := append(append(append([]byte{}, hello[:9+extStart]...), rest...), sni...)
+	return out
+}
+
+func TestFindTheServerNameAfterTheOtherExtensions(t *testing.T) {
+	hello := sniLast(t, clientHello(t, "example.com"))
+	if domain := find(bytes.NewReader(hello)); domain != "example.com" {
+		t.Errorf("find = %q, want example.com", domain)
+	}
 }

@@ -46,16 +46,20 @@ import (
 var _ netflow.Handler = (*Handler)(nil)
 
 // maxSniff bounds how many bytes a Handler reads to find a domain: a TLS
-// record carries at most 16 KiB, and a ClientHello fits in one.
+// record carries at most 16 KiB.
 const maxSniff = 16<<10 + 5
 
 // A Handler accepts a TCP flow, reads the first bytes its client sends until
 // they tell the domain the client asked for, or that they tell none, and has
 // Handler serve the flow, its ctx carrying the domain as [netflow.Domain]
-// returns it. It finds the server name of a TLS ClientHello and the Host of an
-// HTTP/1 request, which is no IP address; a flow of another protocol, one
-// whose client sends nothing within Timeout, and one whose first bytes stop
-// short of telling, are served without a domain.
+// returns it.
+//
+// It finds the server name of a TLS ClientHello and the Host of an HTTP/1
+// request, which is no IP address, with the parsers of
+// [github.com/wzshiming/sni]. They read a ClientHello only as far as its server
+// name, and only one carried by a single TLS record, as clients send it. A flow
+// of another protocol, one whose client sends nothing within Timeout, and one
+// whose first bytes stop short of telling, are served without a domain.
 //
 // Handler is served the flows of other networks as they are, without a
 // domain. A Handler with a nil Handler rejects every flow.
@@ -124,45 +128,34 @@ func reset(conn net.Conn) {
 	conn.Close()
 }
 
-// sniff reads conn until deadline, or until what it read tells the domain the client asked for or that it tells none. It returns the domain, "" for none, the bytes read, and the error of the read that ended it, other than that of the deadline.
+// sniff reads conn until deadline, or until what it read tells the domain the client asked for or that it tells none, and at most maxSniff bytes. It returns the domain, "" for none, the bytes read, and the error of the read that ended it, other than that of the deadline.
 func sniff(conn net.Conn, deadline time.Time) (string, []byte, error) {
 	if err := conn.SetReadDeadline(deadline); err != nil {
 		return "", nil, nil
 	}
-	buf := make([]byte, 0, 1024)
-	for {
-		if len(buf) == cap(buf) {
-			if len(buf) >= maxSniff {
-				return "", buf, nil
-			}
-			buf = append(buf, make([]byte, min(cap(buf), maxSniff-len(buf)))...)[:len(buf)]
-		}
-		n, err := conn.Read(buf[len(buf):cap(buf)])
-		buf = buf[:len(buf)+n]
-		if n > 0 {
-			domain, done := parse(buf)
-			if done {
-				return domain, buf, nil
-			}
-		}
-		if err != nil {
-			if errors.Is(err, os.ErrDeadlineExceeded) {
-				err = nil
-			}
-			return "", buf, err
-		}
+	r := &recorder{conn: conn}
+	domain := find(io.LimitReader(r, maxSniff))
+	if errors.Is(r.err, os.ErrDeadlineExceeded) {
+		r.err = nil
 	}
+	return domain, r.read, r.err
 }
 
-// parse returns the domain the first bytes of a connection, b, tell and true, or "" and true if they tell none, or false while more of them could tell.
-func parse(b []byte) (string, bool) {
-	switch {
-	case b[0] == recordTypeHandshake:
-		return parseTLS(b)
-	case 'A' <= b[0] && b[0] <= 'Z':
-		return parseHTTP(b)
+// recorder reads conn, keeping what it read and the first error.
+type recorder struct {
+	conn net.Conn
+	read []byte
+	err  error
+}
+
+func (r *recorder) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
 	}
-	return "", true
+	n, err := r.conn.Read(p)
+	r.read = append(r.read, p[:n]...)
+	r.err = err
+	return n, err
 }
 
 // replayConn reads sniffed, then err if not nil, before what its conn reads.
