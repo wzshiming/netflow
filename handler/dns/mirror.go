@@ -15,11 +15,29 @@ const (
 	typeAXFR dnsmessage.Type = 252
 )
 
-// answer returns the reply to message, which a client sent to be answered by upstream, whose servers are at servers, or nil for none: to a message too short for a header or marked a response, and once ctx ended.
+// answer returns the reply to message, which a client sent to be answered by upstream, whose servers are at servers, as lookup does, and refresh as it does.
+// Where FilterAAAA tells to keep IPv6 addresses back from the client of ctx, an AAAA query is answered at once, without asking upstream, with NOERROR and no records, and any other reply goes without the IPv6 addresses withoutIPv6 takes out of it; the cache keeps the replies whole.
+func (h *Handler) answer(ctx context.Context, upstream string, servers []string, message []byte) (reply []byte, refresh func()) {
+	if !h.filtersAAAA(ctx) {
+		return h.lookup(ctx, upstream, servers, message)
+	}
+	if len(message) >= 12 && message[2]&0xf8 == 0 {
+		if _, k, ok := queryKey(message); ok && k.typ == dnsmessage.TypeAAAA {
+			return failure(ctx, message, dnsmessage.RCodeSuccess, k.edns), nil
+		}
+	}
+	reply, refresh = h.lookup(ctx, upstream, servers, message)
+	if reply != nil {
+		reply = withoutIPv6(reply)
+	}
+	return reply, refresh
+}
+
+// lookup returns the reply to message, which a client sent to be answered by upstream, whose servers are at servers, or nil for none: to a message too short for a header or marked a response, and once ctx ended.
 // A DNS query, as queryID tells, is answered from the cache if a reply kept there answers it, fresh or stale, and else by upstream, whose reply the cache then keeps; of the clients asking the same at once one asks upstream and the others wait for its reply.
 // refresh, if not nil, is for the caller to call once the client has the reply, a stale one: it asks upstream for the reply to take its place, within ctx.
 // Any other request is refused.
-func (h *Handler) answer(ctx context.Context, upstream string, servers []string, message []byte) (reply []byte, refresh func()) {
+func (h *Handler) lookup(ctx context.Context, upstream string, servers []string, message []byte) (reply []byte, refresh func()) {
 	if len(message) < 12 || message[2]&0x80 != 0 {
 		return nil, nil
 	}
@@ -169,7 +187,7 @@ func opt() dnsmessage.Resource {
 	return r
 }
 
-// failure returns the reply that fails request with rcode, with an OPT record if edns tells request has one, and nil once ctx, of the flow of request, ended.
+// failure returns the reply that fails request with rcode, or answers it with no records for RCodeSuccess,, with an OPT record if edns tells request has one, and nil once ctx, of the flow of request, ended.
 func failure(ctx context.Context, request []byte, rcode dnsmessage.RCode, edns bool) []byte {
 	if ctx.Err() != nil {
 		return nil

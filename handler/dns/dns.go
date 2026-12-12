@@ -109,6 +109,24 @@ type Handler struct {
 	// lifetime.
 	MaxStale time.Duration
 
+	// FilterAAAA, if not nil, tells, given the ctx of a query, which carries
+	// the client of its flow as [netflow.ClientAddr] returns it, whether the
+	// answer is to keep IPv6 addresses back from that client, for a path
+	// that cannot reach them, such as through a proxy without IPv6: the
+	// client then connects over IPv4 alone.
+	//
+	// When it does, an AAAA query is answered at once with NOERROR and no
+	// records, without asking upstream; and the AAAA records, with the RRSIG
+	// records covering them, are taken out of any other reply, as of an ANY
+	// query, along with the ipv6hint parameter of its SVCB and HTTPS records.
+	// A DNSSEC-validating client finds such a reply bogus. The cache keeps
+	// the replies of the upstream whole, so FilterAAAA may change its answer
+	// at any time, as when the default route of IPv6 comes or goes.
+	//
+	// FilterAAAA is called once per query and must be safe for concurrent
+	// use.
+	FilterAAAA func(ctx context.Context) bool
+
 	// sized guards the one copy of CacheSize and MaxStale into cache, which the first flow makes.
 	sized sync.Once
 	cache cache
