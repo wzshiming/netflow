@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
-	"github.com/wzshiming/netflow/flowlog"
 	"github.com/wzshiming/netflow/internal/flowconn"
 )
 
@@ -182,11 +181,12 @@ func (f *Flow) end() {
 //
 // An answerTimeout other than 0 bounds how long h may leave f neither
 // accepted nor rejected: f is rejected then, and the ctx of h ended first.
-// logger, unless nil or a nil [*log.Logger], reports such a flow.
+// logger, unless nil or a nil [*log.Logger], reports such a flow; a
+// flowlog.Logger is one.
 //
 // Serve runs h on the calling goroutine; a capture that serves its flows at
 // once calls it with go.
-func Serve(ctx context.Context, h netflow.Handler, f *Flow, answerTimeout time.Duration, logger flowlog.Logger) {
+func Serve(ctx context.Context, h netflow.Handler, f *Flow, answerTimeout time.Duration, logger interface{ Println(v ...any) }) {
 	if l, ok := logger.(*log.Logger); ok && l == nil {
 		logger = nil
 	}
