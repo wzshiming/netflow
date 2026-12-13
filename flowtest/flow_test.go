@@ -1,6 +1,7 @@
 package flowtest_test
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"testing"
@@ -81,5 +82,84 @@ func TestFlowRejectAfterAcceptDoesNothing(t *testing.T) {
 	f.Reject()
 	if f.Rejected() {
 		t.Fatal("Rejected() = true for a Reject after Accept, which the Flow contract makes a no-op")
+	}
+}
+
+func TestFlowRecordsHowItWasRefused(t *testing.T) {
+	f, _ := testPipeFlow(t)
+	f.Drop()
+	if !f.Dropped() || !f.Rejected() {
+		t.Fatalf("after Drop: Dropped %v, Rejected %v; want true, true", f.Dropped(), f.Rejected())
+	}
+	if _, ok := f.UnreachableCode(); ok {
+		t.Fatal("UnreachableCode() ok after Drop")
+	}
+
+	f, _ = testPipeFlow(t)
+	f.Unreachable(netflow.PortUnreachable)
+	f.Drop()
+	if code, ok := f.UnreachableCode(); !ok || code != netflow.PortUnreachable || f.Dropped() {
+		t.Fatalf("after Unreachable and Drop: UnreachableCode %v, %v, Dropped %v; want port, true, false", code, ok, f.Dropped())
+	}
+	if got, err := f.Accept(); err == nil {
+		t.Fatalf("Accept() after Unreachable = %v, nil; want an error", got)
+	}
+}
+
+func TestFlowNotRefusedAfterAccept(t *testing.T) {
+	f, _ := testPipeFlow(t)
+	f.Accept()
+	f.Drop()
+	f.Unreachable(netflow.HostUnreachable)
+	if _, ok := f.UnreachableCode(); ok || f.Dropped() || f.Rejected() {
+		t.Fatal("a flow accepted was recorded as refused")
+	}
+}
+
+func TestFlowAcceptOfAnotherNetworkFailsWithoutAnswering(t *testing.T) {
+	f := flowtest.NewFlow("udp", testTarget, testClient, flowtest.NewSession(testClient, testTarget))
+	if _, err := f.AcceptTCP(); err == nil {
+		t.Fatal("AcceptTCP of a udp flow succeeded")
+	}
+	if _, err := f.AcceptICMP(); err == nil {
+		t.Fatal("AcceptICMP of a udp flow succeeded")
+	}
+	if f.Accepted() || f.Rejected() {
+		t.Fatal("an accept of another network answered the flow")
+	}
+	if _, err := f.AcceptUDP(); err != nil {
+		t.Fatalf("AcceptUDP: %v", err)
+	}
+}
+
+func TestFlowAcceptTCPGivesTheConnTheMethodsItLacks(t *testing.T) {
+	f, _ := testPipeFlow(t)
+	tc, err := f.AcceptTCP()
+	if err != nil {
+		t.Fatalf("AcceptTCP: %v", err)
+	}
+	if err := tc.Reset(); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	if _, err := tc.Write([]byte("x")); err == nil {
+		t.Fatal("Reset left the conn open")
+	}
+}
+
+func TestSessionRecordsUnreachable(t *testing.T) {
+	s := flowtest.NewSession(testClient, testTarget)
+	mapped := netip.AddrPortFrom(netip.AddrFrom16(testOther.Addr().As16()), testOther.Port())
+	if err := s.Unreachable(mapped, netflow.PortUnreachable); err != nil {
+		t.Fatalf("Unreachable: %v", err)
+	}
+	if err := s.Unreachable(testTarget, 0); err == nil {
+		t.Fatal("Unreachable of an unknown code succeeded")
+	}
+	s.Close()
+	if err := s.Unreachable(testTarget, netflow.HostUnreachable); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Unreachable once closed = %v, want net.ErrClosed", err)
+	}
+	if got := s.Unreached(); len(got) != 1 || got[0] != (flowtest.Unreached{Target: testOther, Code: netflow.PortUnreachable}) {
+		t.Fatalf("Unreached() = %v, want [{%v port}]", got, testOther)
 	}
 }

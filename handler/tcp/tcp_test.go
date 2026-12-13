@@ -13,6 +13,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/flowtest"
+	"github.com/wzshiming/netflow/internal/flowconn"
 )
 
 // testWait bounds every wait.
@@ -316,6 +317,47 @@ func TestCancelClosesTheTarget(t *testing.T) {
 	env.cancel()
 	testReadEOF(t, target, "target after cancel")
 	env.wait(t, "its ctx ended")
+}
+
+// testReadReset expects the next read of conn to fail as its peer reset it.
+func testReadReset(t *testing.T, conn net.Conn, what string) {
+	t.Helper()
+	if n, err := conn.Read(make([]byte, 1)); !flowconn.IsReset(err) {
+		t.Fatalf("%s: Read() = %d, %v, want ECONNRESET", what, n, err)
+	}
+}
+
+// reset resets conn's peer.
+func reset(conn *net.TCPConn) {
+	conn.SetLinger(0)
+	conn.Close()
+}
+
+func TestAResetOfTheTargetResetsTheClient(t *testing.T) {
+	env, _, target := testRelayPair(t)
+	testRelay(t, env.client, target, "from the client")
+	reset(target)
+	testReadReset(t, env.client, "the client")
+	env.wait(t, "the target reset")
+}
+
+func TestAResetOfTheClientResetsTheTarget(t *testing.T) {
+	env, _, target := testRelayPair(t)
+	testRelay(t, target, env.client, "from the target")
+	reset(env.client)
+	testReadReset(t, target, "the target")
+	env.wait(t, "the client reset")
+}
+
+func TestAResetAfterAHalfCloseResetsTheOtherEnd(t *testing.T) {
+	env, _, target := testRelayPair(t)
+	if err := env.client.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	testReadEOF(t, target, "the target after the client's half-close")
+	reset(target)
+	testReadReset(t, env.client, "the client")
+	env.wait(t, "the target reset")
 }
 
 func TestClosesBothWhenADirectionFails(t *testing.T) {

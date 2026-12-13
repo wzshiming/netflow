@@ -39,7 +39,7 @@ func testServe(t *testing.T, h *Handler, then func(s served)) (net.Conn, <-chan 
 	got := make(chan served, 1)
 	h.Handler = netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
 		s := served{domain: netflow.Domain(ctx), flow: f}
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			t.Errorf("Accept of the sniffed flow: %v", err)
 		}
@@ -199,7 +199,7 @@ func TestHandlerRejectOfTheSniffedFlowClosesTheConn(t *testing.T) {
 	client.SetDeadline(time.Now().Add(testWait))
 	go io.WriteString(client, "GET / HTTP/1.1\r\nHost: a.com\r\n\r\n")
 	h.ServeFlow(t.Context(), flowtest.NewFlow("tcp", testTarget, testClient, conn))
-	if _, err := inner.Accept(); err == nil {
+	if _, err := netflow.Accept(inner); err == nil {
 		t.Error("Accept after Reject succeeded")
 	}
 	if _, err := client.Read(make([]byte, 1)); err == nil {

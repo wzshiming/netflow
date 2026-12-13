@@ -40,6 +40,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/internal/connwrap"
+	"github.com/wzshiming/netflow/internal/flowconn"
 	"github.com/wzshiming/netflow/internal/idle"
 	"github.com/wzshiming/netflow/internal/positive"
 )
@@ -65,8 +66,13 @@ type Handler struct {
 // ServeFlow dials the target of f before accepting it, so that a failed dial
 // resets the client. It then relays, passing half-closes on, until both
 // directions ended, ctx ends or HalfCloseTimeout passes, and closes both conns.
+// A conn that fails with a reset, as [syscall.ECONNRESET] or the WSAECONNRESET
+// of a socket on Windows tells, has the other reset too, with the Reset of the
+// conn of f, see [netflow.TCPConn], or as the conn dialled can be: what the
+// target ends with, the client ends with, and the other way round.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
-	if f.Network() != "tcp" {
+	tf, ok := f.(netflow.TCPFlow)
+	if f.Network() != "tcp" || !ok {
 		f.Reject()
 		return
 	}
@@ -75,7 +81,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		f.Reject()
 		return
 	}
-	conn, err := f.Accept()
+	conn, err := tf.AcceptTCP()
 	if err != nil {
 		remote.Close()
 		return
@@ -97,6 +103,11 @@ func tunnel(ctx context.Context, a, b net.Conn, idleFor time.Duration) {
 		a.Close()
 		b.Close()
 	}
+	// A conn is closed once: one closed already resets nothing.
+	resetBoth := sync.OnceFunc(func() {
+		connwrap.Reset(a)
+		connwrap.Reset(b)
+	})
 	defer closeBoth()
 	stop := context.AfterFunc(ctx, closeBoth)
 	defer stop()
@@ -116,7 +127,9 @@ func tunnel(ctx context.Context, a, b net.Conn, idleFor time.Duration) {
 	go ab.copy(touch, done)
 	go ba.copy(touch, done)
 	first := <-done
-	if !first.halfClosed {
+	if first.reset {
+		resetBoth()
+	} else if !first.halfClosed {
 		closeBoth()
 	} else {
 		idleMu.Lock()
@@ -130,7 +143,9 @@ func tunnel(ctx context.Context, a, b net.Conn, idleFor time.Duration) {
 			ab.watch()
 		}
 	}
-	<-done
+	if second := <-done; second.reset {
+		resetBoth()
+	}
 }
 
 // direction copies what src reads to dst.
@@ -142,6 +157,8 @@ type direction struct {
 	watched atomic.Bool
 	// halfClosed is set once the copy ended and passed the end on to dst.
 	halfClosed bool
+	// reset is set once the copy ended as a conn was reset.
+	reset bool
 }
 
 func newDirection(dst, src net.Conn) *direction {
@@ -165,6 +182,7 @@ func (d *direction) copy(touch func(), done chan<- *direction) {
 	if closer, ok := d.dst.(interface{ CloseWrite() error }); ok && err == nil {
 		d.halfClosed = closer.CloseWrite() == nil
 	}
+	d.reset = flowconn.IsReset(err)
 	done <- d
 }
 

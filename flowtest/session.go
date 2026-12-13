@@ -9,21 +9,36 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/internal/addrport"
 	"github.com/wzshiming/netflow/internal/deadline"
+	"github.com/wzshiming/netflow/internal/flowconn"
 )
 
-// A Session is a double of the conn the Accept of a udp flow returns. The
-// handler reads with ReadFrom what the test sends with Send, and the test takes
-// with NextReply what the handler writes with WriteTo. As the conn of a real
-// session, it is also a conn connected to the target, with Read and Write, and
-// its reads keep a deadline.
+var _ netflow.UDPConn = (*Session)(nil)
+
+// A Session is a double of the conn the Accept of a udp flow returns, a
+// [netflow.UDPConn]. The handler reads with ReadFrom what the test sends with
+// Send, and the test takes with NextReply what the handler writes with WriteTo,
+// and with Unreached the errors it sends with Unreachable. As the conn of a
+// real session, it is also a conn connected to the target, with Read and Write,
+// and its reads keep a deadline.
 type Session struct {
 	client, target netip.AddrPort
 	sent, replies  queue
 	readDeadline   deadline.Deadline
 	closed         chan struct{}
 	closeOnce      sync.Once
+
+	mu        sync.Mutex
+	unreached []Unreached
+}
+
+// Unreached is a Destination Unreachable error a handler sent the client of a
+// [Session]: about the datagrams it sent to Target, of Code.
+type Unreached struct {
+	Target netip.AddrPort
+	Code   netflow.UnreachableCode
 }
 
 // NewSession returns a new, open session of client, whose flow has the target
@@ -115,6 +130,30 @@ func (s *Session) WriteTo(b []byte, addr net.Addr) (int, error) {
 	}
 	s.replies.push(datagram{bytes.Clone(b), addrport.Unmap(src.AddrPort())})
 	return len(b), nil
+}
+
+// Unreachable records that the client was sent an ICMP error of code about
+// its datagrams to target, an IPv4-mapped one as IPv4. It fails for a code
+// other than the constants of [netflow.UnreachableCode], and once the session
+// is closed with [net.ErrClosed].
+func (s *Session) Unreachable(target netip.AddrPort, code netflow.UnreachableCode) error {
+	if err := flowconn.CheckCode(code); err != nil {
+		return err
+	}
+	if s.Closed() {
+		return net.ErrClosed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unreached = append(s.unreached, Unreached{addrport.Unmap(target), code})
+	return nil
+}
+
+// Unreached returns the errors Unreachable recorded, oldest first.
+func (s *Session) Unreached() []Unreached {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Unreached(nil), s.unreached...)
 }
 
 // Close ends the session. It may be called more than once.

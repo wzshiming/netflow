@@ -81,3 +81,74 @@ func TestNilIsTheZeroDialerAndListenConfig(t *testing.T) {
 		t.Error("DialOrZero did not return the dial it was given")
 	}
 }
+
+// resetConn records its Reset and Close.
+type resetConn struct {
+	net.Conn
+	reset, closed bool
+}
+
+func (c *resetConn) Reset() error { c.reset = true; return nil }
+func (c *resetConn) Close() error { c.closed = true; return nil }
+
+// lingerConn records the linger it is set and its Close.
+type lingerConn struct {
+	net.Conn
+	linger    int
+	lingerSet bool
+	closed    bool
+}
+
+func (c *lingerConn) SetLinger(sec int) error { c.linger, c.lingerSet = sec, true; return nil }
+func (c *lingerConn) Close() error            { c.closed = true; return nil }
+
+// netConnWrapper wraps a conn it hands out with NetConn, as a *tls.Conn does.
+type netConnWrapper struct {
+	inner  net.Conn
+	closed bool
+	net.Conn
+}
+
+func (c *netConnWrapper) NetConn() net.Conn { return c.inner }
+func (c *netConnWrapper) Close() error      { c.closed = true; return nil }
+
+// closeConn records its Close.
+type closeConn struct {
+	net.Conn
+	closed bool
+}
+
+func (c *closeConn) Close() error { c.closed = true; return nil }
+
+func TestResetUsesTheResetOfTheConn(t *testing.T) {
+	c := &resetConn{}
+	Reset(Conn{Conn: c})
+	if !c.reset || c.closed {
+		t.Fatalf("reset %v, closed %v; want true, false", c.reset, c.closed)
+	}
+}
+
+func TestResetSetsNoLingerBeforeClose(t *testing.T) {
+	c := &lingerConn{linger: -1}
+	Reset(c)
+	if !c.lingerSet || c.linger != 0 || !c.closed {
+		t.Fatalf("linger %d set %v, closed %v; want 0, true, true", c.linger, c.lingerSet, c.closed)
+	}
+}
+
+func TestResetResetsTheConnUnderAWrapperAndClosesIt(t *testing.T) {
+	inner := &lingerConn{linger: -1}
+	w := &netConnWrapper{inner: inner}
+	Reset(w)
+	if !inner.lingerSet || inner.linger != 0 || !inner.closed || !w.closed {
+		t.Fatalf("inner linger %d set %v closed %v, wrapper closed %v; want 0, true, true, true", inner.linger, inner.lingerSet, inner.closed, w.closed)
+	}
+}
+
+func TestResetClosesAConnThatCannotReset(t *testing.T) {
+	c := &closeConn{}
+	Reset(c)
+	if !c.closed {
+		t.Fatal("the conn was not closed")
+	}
+}

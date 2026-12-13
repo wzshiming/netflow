@@ -55,7 +55,7 @@ func ExampleServeMux() {
 func ExampleServeMux_HandleFunc() {
 	mux := netflow.NewServeMux()
 	mux.HandleFunc("tcp", ":7", func(_ context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			return
 		}
@@ -190,4 +190,20 @@ func ExampleDomainMux() {
 	// "v1.api.example.com": api.example.com
 	// "example.org": any
 	// "": any
+}
+
+// An UnreachableHandler tells a client at once that QUIC is not there, so
+// that it falls back to TCP without waiting.
+func ExampleUnreachableHandler() {
+	mux := netflow.NewServeMux()
+	mux.Handle("udp", ":443", netflow.UnreachableHandler(netflow.PortUnreachable))
+
+	f := flowtest.NewFlow("udp", netip.MustParseAddrPort("93.184.216.34:443"), netip.MustParseAddrPort("192.168.1.2:40000"), nil)
+	mux.ServeFlow(context.Background(), f)
+	if code, ok := f.UnreachableCode(); ok {
+		fmt.Println("unreachable", code, f.Target())
+	}
+
+	// Output:
+	// unreachable port 93.184.216.34:443
 }

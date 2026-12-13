@@ -48,7 +48,7 @@ func ExampleHandler_serverName() {
 	}
 
 	greet := func(_ context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			return
 		}

@@ -117,7 +117,7 @@ func TestHandlerLogsATCPFlowAndTheBytesItCarried(t *testing.T) {
 	}()
 	served := flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.0.2.9:443"), testClient, conn)
 	Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-		c, err := f.Accept()
+		c, err := netflow.Accept(f)
 		if err != nil {
 			t.Errorf("Accept: %v", err)
 			return
@@ -152,6 +152,45 @@ func TestHandlerLogsAFlowLeftUnacceptedAsRejected(t *testing.T) {
 	}
 }
 
+func TestHandlerLogsHowAFlowWasRefused(t *testing.T) {
+	for _, tt := range []struct {
+		network string
+		refuse  func(netflow.Flow)
+		want    string
+	}{
+		{"tcp", func(f netflow.Flow) { f.(netflow.TCPFlow).Drop() }, "dropped"},
+		{"udp", func(f netflow.Flow) { f.(netflow.UDPFlow).Unreachable(netflow.PortUnreachable) }, "unreachable (port)"},
+		{"tcp", func(f netflow.Flow) { f.(netflow.TCPFlow).Drop(); f.Reject() }, "dropped"},
+	} {
+		t.Run(tt.want, func(t *testing.T) {
+			captured, logger := testLogger()
+			served := flowtest.NewFlow(tt.network, netip.MustParseAddrPort("192.0.2.9:443"), testClient, nil)
+			Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) { tt.refuse(f) }), logger).ServeFlow(t.Context(), served)
+			want := "198.18.0.1:4000 -> " + tt.network + " 192.0.2.9:443\n198.18.0.1:4000 -> " + tt.network + " 192.0.2.9:443 " + tt.want + "\n"
+			if got := captured.String(); got != want {
+				t.Errorf("logged %q, want %q", got, want)
+			}
+			if !served.Rejected() {
+				t.Error("the flow was not refused")
+			}
+		})
+	}
+}
+
+func TestHandlerPassesARefusalOnToTheFlow(t *testing.T) {
+	_, logger := testLogger()
+	served := flowtest.NewFlow("udp", netip.MustParseAddrPort("192.0.2.9:443"), testClient, nil)
+	Handler(netflow.UnreachableHandler(netflow.HostUnreachable), logger).ServeFlow(t.Context(), served)
+	if code, ok := served.UnreachableCode(); !ok || code != netflow.HostUnreachable {
+		t.Fatalf("UnreachableCode() = %v, %v; want host, true", code, ok)
+	}
+	served = flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.0.2.9:443"), testClient, nil)
+	Handler(netflow.DropHandler(), logger).ServeFlow(t.Context(), served)
+	if !served.Dropped() {
+		t.Fatal("the flow was not dropped")
+	}
+}
+
 func TestHandlerLogsEachFurtherTargetOfAUDPSessionOnce(t *testing.T) {
 	captured, logger := testLogger()
 	first, second := netip.MustParseAddrPort("192.0.2.9:5000"), netip.MustParseAddrPort("192.0.2.10:6000")
@@ -161,7 +200,7 @@ func TestHandlerLogsEachFurtherTargetOfAUDPSessionOnce(t *testing.T) {
 	}
 	served := flowtest.NewFlow("udp", first, testClient, session)
 	Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-		c, err := f.Accept()
+		c, err := netflow.Accept(f)
 		if err != nil {
 			t.Errorf("Accept: %v", err)
 			return
@@ -197,7 +236,7 @@ func testReadTargets(t *testing.T, first netip.AddrPort, targets []netip.AddrPor
 	}
 	var logged string
 	Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-		c, err := f.Accept()
+		c, err := netflow.Accept(f)
 		if err != nil {
 			t.Errorf("Accept: %v", err)
 			return
@@ -270,13 +309,21 @@ func TestHandlerCountsTheBytesOfACopy(t *testing.T) {
 	}()
 	served := flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.0.2.9:443"), testClient, accepted)
 	Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-		c, err := f.Accept()
+		c, err := netflow.Accept(f)
 		if err != nil {
 			t.Errorf("Accept: %v", err)
 			return
 		}
-		relayed, ok := c.(interface{ RelayConn() net.Conn })
-		if !ok || relayed.RelayConn() != accepted {
+		// A relay follows RelayConn down to the socket, through the wrapper of each conn on the way.
+		inner := c
+		for range 4 {
+			relayed, ok := inner.(interface{ RelayConn() net.Conn })
+			if !ok || inner == accepted {
+				break
+			}
+			inner = relayed.RelayConn()
+		}
+		if inner != accepted {
 			t.Errorf("the conn of the flow does not pass the accepted conn on with RelayConn")
 		}
 		if n, err := io.Copy(target, c); n != 5 || err != nil {
@@ -329,7 +376,7 @@ func BenchmarkLogPacketConnReadFrom(b *testing.B) {
 	target := netip.MustParseAddrPort("192.0.2.9:5000")
 	served := flowtest.NewFlow("udp", target, testClient, benchSession{target: net.UDPAddrFromAddrPort(target)})
 	Handler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-		c, err := f.Accept()
+		c, err := netflow.Accept(f)
 		if err != nil {
 			b.Fatal(err)
 		}
