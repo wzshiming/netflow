@@ -33,6 +33,10 @@
 //		return d.DialContext(ctx, network, address)
 //	}
 //
+// The Handler also tells the protocol of a flow by its first bytes, the
+// [Protocol] that [ProtocolOf] returns from the ctx, for a handler to serve
+// the flows of a protocol apart, or a rule to match them.
+//
 // The package registers nothing itself.
 package sniff
 
@@ -50,6 +54,7 @@ import (
 
 	"github.com/wzshiming/cmux"
 	"github.com/wzshiming/cmux/pattern"
+	"github.com/wzshiming/sni"
 	"github.com/wzshiming/sni/httpsni"
 	"github.com/wzshiming/sni/quicsni"
 	"github.com/wzshiming/sni/quicsni/quicid"
@@ -115,8 +120,9 @@ type Handler struct {
 	// Timeout is how long the Handler waits for the client to send what
 	// tells the domain. If zero or negative, it is 300 milliseconds. A
 	// protocol whose server speaks first, as SSH and SMTP do, waits that
-	// long before it is served; one whose client starts with what is no
-	// TLS, HTTP or QUIC is served at once.
+	// long before it is served, as [Unknown]; one whose client starts with
+	// what tells its [Protocol], or tells it is none of them, is served at
+	// once.
 	Timeout time.Duration
 
 	// QUICIDs keeps the connection IDs of the QUIC servers, with the
@@ -158,18 +164,19 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	}
 	defer conn.Close()
 	var (
-		domain string
-		served net.Conn
-		reject = conn.Close
+		protocol Protocol
+		domain   string
+		served   net.Conn
+		reject   = conn.Close
 	)
 	stop := context.AfterFunc(ctx, func() { conn.SetReadDeadline(aLongTimeAgo) })
 	if err := conn.SetReadDeadline(time.Now().Add(positive.Or(h.Timeout, 300*time.Millisecond))); err != nil {
 		stop()
 		served = conn
 	} else if udp != nil {
-		domain, served = h.sniffQUIC(udp, f.Target())
+		protocol, domain, served = h.sniffQUIC(udp, f.Target())
 	} else {
-		domain, served = sniffTCP(conn)
+		protocol, domain, served = sniffTCP(conn)
 		reject = func() error { return connwrap.Reset(conn) }
 	}
 	if !stop() {
@@ -181,6 +188,9 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if domain != "" {
 		ctx = netflow.WithDomain(ctx, domain)
 	}
+	if protocol != "" {
+		ctx = context.WithValue(ctx, protocolKey{}, protocol)
+	}
 	inner := capture.Accepted(f, served, func() { reject() })
 	h.Handler.ServeFlow(ctx, inner)
 	inner.Reject()
@@ -189,23 +199,27 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 // aLongTimeAgo is a deadline that has passed.
 var aLongTimeAgo = time.Unix(1, 0)
 
-// sniffTCP reads conn until what it read tells the domain the client asked for, or that it tells none, or its read deadline passes. It returns the domain, "" for none, and the conn that reads what was read before the rest.
-func sniffTCP(conn net.Conn) (string, net.Conn) {
+// sniffTCP reads conn until what it read tells its protocol and the domain the client asked for, or that it tells none, or its read deadline passes. It returns the protocol, [Unknown] for none, the domain, "" for none, and the conn that reads what was read before the rest.
+func sniffTCP(conn net.Conn) (Protocol, string, net.Conn) {
 	rec := &recorder{r: conn}
-	var domain string
+	protocol, domain := Unknown, ""
 	h, prefix, err := tcpProtocols.Handler(rec)
 	if p, ok := h.(*tcpProtocol); ok && err == nil {
-		host, err := p.host(io.MultiReader(bytes.NewReader(slices.Clone(prefix)), rec))
-		if err == nil {
-			domain = p.domain(host)
+		protocol = p.protocol
+		if p.host != nil {
+			host, err := p.host(io.MultiReader(bytes.NewReader(slices.Clone(prefix)), rec))
+			if err == nil {
+				domain = p.domain(host)
+			}
 		}
 	}
-	return domain, &replayConn{Conn: connwrap.Conn{Conn: conn}, sniffed: rec.data, err: rec.err}
+	return protocol, domain, &replayConn{Conn: connwrap.Conn{Conn: conn}, sniffed: rec.data, err: rec.err}
 }
 
-// tcpProtocol is a protocol a domain is found in, which tcpProtocols tells by the first bytes of a connection.
+// tcpProtocol is a protocol tcpProtocols tells by the first bytes of a connection, and how a domain is found in it.
 type tcpProtocol struct {
-	// host reads the host the client asks for from the connection, its first bytes included.
+	protocol Protocol
+	// host reads the host the client asks for from the connection, its first bytes included; nil for a protocol that tells none.
 	host func(io.Reader) (string, error)
 	// domain returns the domain of the host, "" for none.
 	domain func(host string) string
@@ -217,8 +231,16 @@ func (*tcpProtocol) ServeConn(net.Conn) {}
 // tcpProtocols tells TLS and HTTP/1 apart by the first bytes of a connection, reading no more of them than that takes, so that a connection of another protocol is served at once.
 var tcpProtocols = func() *cmux.CMux {
 	m := cmux.NewCMux()
-	m.HandlePrefix(&tcpProtocol{host: tlssni.Host, domain: domainName}, pattern.Pattern[pattern.TLS]...)
-	m.HandlePrefix(&tcpProtocol{host: httpsni.Host, domain: hostDomain}, pattern.Pattern[pattern.HTTP]...)
+	for _, p := range []*tcpProtocol{
+		{protocol: TLS, host: tlssni.Host, domain: domainName},
+		{protocol: HTTP, host: httpsni.Host, domain: hostDomain},
+		{protocol: HTTP2},
+		{protocol: SSH},
+		{protocol: SOCKS4},
+		{protocol: SOCKS5},
+	} {
+		m.HandlePrefix(p, pattern.Pattern[string(p.protocol)]...)
+	}
 	return m
 }()
 
@@ -282,22 +304,28 @@ func (c *replayConn) WriteTo(w io.Writer) (int64, error) {
 	return written + n, err
 }
 
-// sniffQUIC reads the datagrams of the session conn, whose PacketConn is pc, until those to target tell the server name of a QUIC ClientHello, or that they tell none, or its read deadline passes. A first datagram with a short header carries on a connection that another session began, as a client whose address changed sends it: the domain is that of the connection, if its connection ID is one the server chose in a session sniffed before. It returns the domain, "" for none, and the conn that reads the datagrams read before the rest.
-func (h *Handler) sniffQUIC(conn netflow.UDPConn, target netip.AddrPort) (string, net.Conn) {
+// sniffQUIC reads the datagrams of the session conn, whose PacketConn is pc, until those to target tell the server name of a QUIC ClientHello, or that they tell none, or its read deadline passes. A first datagram with a short header carries on a connection that another session began, as a client whose address changed sends it: the domain is that of the connection, if its connection ID is one the server chose in a session sniffed before. It returns the protocol, [QUIC] for a ClientHello, even one without a server name, or a connection followed, else [Unknown], the domain, "" for none, and the conn that reads the datagrams read before the rest.
+func (h *Handler) sniffQUIC(conn netflow.UDPConn, target netip.AddrPort) (Protocol, string, net.Conn) {
 	rec := &datagramRecorder{pc: conn, target: target}
 	host, err := quicsni.Host(rec)
-	domain := domainName(host)
+	protocol, domain := Unknown, domainName(host)
+	if err == nil || errors.Is(err, sni.ErrNotFound) {
+		protocol = QUIC
+	}
 	if err != nil {
 		domain = ""
 		if first := rec.first(); first != nil {
 			domain = h.quicIDs().Lookup(target, first)
 		}
+		if domain != "" {
+			protocol = QUIC
+		}
 	}
 	replayed := &replayPacketConn{UDPConn: conn, queued: rec.datagrams, wait: datagram.Waiter(conn)}
 	if domain == "" {
-		return "", replayed
+		return protocol, "", replayed
 	}
-	return domain, &learningConn{replayPacketConn: replayed, ids: h.quicIDs(), domain: domain, target: target}
+	return protocol, domain, &learningConn{replayPacketConn: replayed, ids: h.quicIDs(), domain: domain, target: target}
 }
 
 // recorded is a datagram of a session and the target its client sent it to.
