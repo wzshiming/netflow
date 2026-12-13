@@ -55,7 +55,7 @@ func ExampleServeMux() {
 func ExampleServeMux_HandleFunc() {
 	mux := netflow.NewServeMux()
 	mux.HandleFunc("tcp", ":7", func(_ context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			return
 		}
@@ -190,4 +190,38 @@ func ExampleDomainMux() {
 	// "v1.api.example.com": api.example.com
 	// "example.org": any
 	// "": any
+}
+
+// A RejectICMPHandler of a port unreachable error tells a client at once that
+// QUIC is not there, so that it falls back to TCP without waiting.
+func ExampleRejectICMPHandler() {
+	mux := netflow.NewServeMux()
+	mux.Handle("udp", ":443", netflow.RejectICMPHandler(netflow.Unreachable(netflow.PortUnreachable)))
+
+	f := flowtest.NewFlow("udp", netip.MustParseAddrPort("93.184.216.34:443"), netip.MustParseAddrPort("192.168.1.2:40000"), nil)
+	mux.ServeFlow(context.Background(), f)
+	if e, ok := f.ICMPError(); ok {
+		fmt.Println(e, f.Target())
+	}
+
+	// Output:
+	// unreachable (port) 93.184.216.34:443
+}
+
+// A dialer that goes through a proxy tells a relay what refused a target by
+// returning an ICMPError, for RefuseFor to tell the client the same.
+func ExampleRefuseFor() {
+	dial := func(target netip.AddrPort) error {
+		// The proxy answered that the host of the target cannot be reached.
+		return fmt.Errorf("proxy: dial %v: %w", target, netflow.Unreachable(netflow.HostUnreachable))
+	}
+	f := flowtest.NewFlow("tcp", netip.MustParseAddrPort("93.184.216.34:443"), netip.MustParseAddrPort("192.168.1.2:40000"), nil)
+	if err := dial(f.Target()); err != nil {
+		netflow.RefuseFor(f, err)
+	}
+	e, _ := f.ICMPError()
+	fmt.Println(e)
+
+	// Output:
+	// unreachable (host)
 }

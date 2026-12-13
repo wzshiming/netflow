@@ -81,16 +81,23 @@ type Handler struct {
 // Without ListenPacket, each target the session sends to gets its own dialled
 // conn, its datagrams relayed one for one and the replies sent back from that
 // target. A failed dial or conn drops the datagrams of that target until the
-// next one dials again. A session holds at most MaxTargets such targets,
-// dropping the idlest for one more, and drops a target idle for IdleTimeout:
-// the conn of a dropped target is closed, a dial of it still under way has its
-// ctx ended, and its next datagram dials again.
+// next one dials again, and one that failed with an ICMP error, as
+// [netflow.ICMPErrorOf] finds it, has the client told so with the WriteICMPTo
+// of [netflow.UDPConn], as it would be without the relay: as the target refused
+// a datagram, or as it or its network cannot be reached, or as a DialContext
+// through a proxy tells with a [netflow.ICMPError]; a UDP socket of package net
+// is told of neither a refused datagram nor a network that cannot be reached on
+// Windows, and tells the relay nothing there. A session holds at most
+// MaxTargets such targets, dropping the idlest for one more, and drops a target
+// idle for IdleTimeout: the conn of a dropped target is closed, a dial of it
+// still under way has its ctx ended, and its next datagram dials again.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
-	if f.Network() != "udp" {
+	uf, ok := netflow.AsUDP(f)
+	if !ok {
 		f.Reject()
 		return
 	}
-	conn, err := f.Accept()
+	conn, err := uf.AcceptUDP()
 	if err != nil {
 		return
 	}
@@ -180,12 +187,8 @@ const relayMaxTargets = 256
 // A target holds queueLen datagrams while it dials or sends; more are dropped.
 // A target is dropped as well once idleFor passes without a datagram either way to it, and, when the session holds maxTargets and a datagram arrives for one more, if its last datagram is the oldest; a negative maxTargets is no limit.
 // dial's ctx ends once its target is dropped.
-func relaySession(ctx context.Context, conn net.Conn, idleFor time.Duration, queueLen, maxTargets int, dial func(ctx context.Context, target string) (net.Conn, error)) {
-	pc, ok := conn.(net.PacketConn)
-	if !ok {
-		return
-	}
-	s := &sessionRelay{ctx: ctx, conn: pc, dial: dial, idleFor: idleFor, queueLen: queueLen, maxTargets: maxTargets, targets: make(map[netip.AddrPort]*sessionTarget)}
+func relaySession(ctx context.Context, conn netflow.UDPConn, idleFor time.Duration, queueLen, maxTargets int, dial func(ctx context.Context, target string) (net.Conn, error)) {
+	s := &sessionRelay{ctx: ctx, conn: conn, dial: dial, idleFor: idleFor, queueLen: queueLen, maxTargets: maxTargets, targets: make(map[netip.AddrPort]*sessionTarget)}
 	stop := context.AfterFunc(ctx, s.end)
 	defer stop()
 	touch, stopIdle := idle.After(idleFor, s.end)
@@ -199,7 +202,7 @@ func relaySession(ctx context.Context, conn net.Conn, idleFor time.Duration, que
 type sessionRelay struct {
 	// ctx is the session's; each target's derives from it.
 	ctx   context.Context
-	conn  net.PacketConn
+	conn  netflow.UDPConn
 	dial  func(ctx context.Context, target string) (net.Conn, error)
 	touch func()
 	// idleFor is how long a target may go without a datagram either way.
@@ -315,6 +318,7 @@ func (s *sessionRelay) target(addr netip.AddrPort) *sessionTarget {
 func (s *sessionRelay) relayTarget(addr netip.AddrPort, tg *sessionTarget) {
 	remote, err := s.dial(tg.ctx, addr.String())
 	if err != nil {
+		s.failed(addr, err)
 		s.drop(addr, tg)
 		return
 	}
@@ -329,6 +333,7 @@ func (s *sessionRelay) relayTarget(addr netip.AddrPort, tg *sessionTarget) {
 			_, err := remote.Write(datagram.data)
 			datagram.release()
 			if err != nil {
+				s.failed(addr, err)
 				s.drop(addr, tg)
 				return
 			}
@@ -358,6 +363,7 @@ func (s *sessionRelay) relayReplies(addr netip.AddrPort, tg *sessionTarget, remo
 	for {
 		n, err := remote.Read(buf[:])
 		if err != nil {
+			s.failed(addr, err)
 			return
 		}
 		if _, err := s.conn.WriteTo(buf[:n], src); err != nil {
@@ -372,6 +378,13 @@ func (s *sessionRelay) touched(tg *sessionTarget) {
 	tg.active.Store(s.clock.Add(1))
 	tg.touchIdle()
 	s.touch()
+}
+
+// failed tells the client, with an ICMP error, that its datagrams to addr met one, as err of the conn of addr tells.
+func (s *sessionRelay) failed(addr netip.AddrPort, err error) {
+	if e, ok := netflow.ICMPErrorOf(err); ok {
+		s.conn.WriteICMPTo(e, addr)
+	}
 }
 
 func (s *sessionRelay) drop(addr netip.AddrPort, tg *sessionTarget) {

@@ -178,19 +178,25 @@ func (h *Handler) idle() time.Duration {
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	switch f.Network() {
 	case "udp":
-		conn, err := f.Accept()
+		udp, ok := netflow.AsUDP(f)
+		if !ok {
+			f.Reject()
+			return
+		}
+		conn, err := udp.AcceptUDP()
 		if err != nil {
 			return
 		}
-		pc, ok := conn.(net.PacketConn)
-		if !ok {
-			conn.Close()
-			return
-		}
+		pc := net.PacketConn(conn)
 		ctx = netflow.WithClientAddr(ctx, net.UDPAddrFromAddrPort(f.Client()))
 		h.serve(ctx, conn, func(ctx context.Context, s *session) { s.serveUDP(ctx, pc) })
 	case "tcp":
-		conn, err := f.Accept()
+		tcp, ok := netflow.AsTCP(f)
+		if !ok {
+			f.Reject()
+			return
+		}
+		conn, err := tcp.AcceptTCP()
 		if err != nil {
 			return
 		}

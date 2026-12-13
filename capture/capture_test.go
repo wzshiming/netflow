@@ -22,12 +22,18 @@ var (
 
 // testFlow returns a flow whose accept hands out one end of a pipe, and the counts of accept and reject calls.
 func testFlow() (f *Flow, accepts, rejects *atomic.Int32, peer net.Conn) {
+	return testFlowRefusing(Refuse{})
+}
+
+// testFlowRefusing returns a flow as testFlow does, refused with the Drop and RejectICMP of refuse.
+func testFlowRefusing(refuse Refuse) (f *Flow, accepts, rejects *atomic.Int32, peer net.Conn) {
 	accepts, rejects = new(atomic.Int32), new(atomic.Int32)
 	conn, peer := net.Pipe()
+	refuse.Reject = func() { rejects.Add(1) }
 	f = NewFlow("tcp", target, client, func() (net.Conn, error) {
 		accepts.Add(1)
 		return conn, nil
-	}, func() { rejects.Add(1) })
+	}, refuse)
 	return f, accepts, rejects, peer
 }
 
@@ -40,13 +46,13 @@ func TestFlowAddresses(t *testing.T) {
 
 func TestFlowAcceptOnce(t *testing.T) {
 	f, accepts, rejects, _ := testFlow()
-	if _, err := f.Accept(); err != nil {
+	if _, err := f.accept(); err != nil {
 		t.Fatalf("Accept = %v", err)
 	}
-	if _, err := f.Accept(); !errors.Is(err, ErrAccepted) {
+	if _, err := f.accept(); !errors.Is(err, ErrAccepted) {
 		t.Fatalf("second Accept = %v, want ErrAccepted", err)
 	}
-	f.Reject()
+	f.reject()
 	if accepts.Load() != 1 || rejects.Load() != 0 {
 		t.Fatalf("accept called %d times, reject %d, want 1 and 0", accepts.Load(), rejects.Load())
 	}
@@ -54,9 +60,9 @@ func TestFlowAcceptOnce(t *testing.T) {
 
 func TestFlowRejectOnce(t *testing.T) {
 	f, accepts, rejects, _ := testFlow()
-	f.Reject()
-	f.Reject()
-	if _, err := f.Accept(); !errors.Is(err, ErrRejected) {
+	f.reject()
+	f.reject()
+	if _, err := f.accept(); !errors.Is(err, ErrRejected) {
 		t.Fatalf("Accept after Reject = %v, want ErrRejected", err)
 	}
 	if accepts.Load() != 0 || rejects.Load() != 1 {
@@ -67,15 +73,15 @@ func TestFlowRejectOnce(t *testing.T) {
 func TestFlowAcceptErrorAnswers(t *testing.T) {
 	failed := errors.New("failed")
 	rejected := false
-	f := NewFlow("tcp", target, client, func() (net.Conn, error) { return nil, failed }, func() { rejected = true })
-	if _, err := f.Accept(); err != failed {
+	f := NewFlow("tcp", target, client, func() (net.Conn, error) { return nil, failed }, Refuse{Reject: func() { rejected = true }})
+	if _, err := f.accept(); err != failed {
 		t.Fatalf("Accept = %v, want %v", err, failed)
 	}
-	f.Reject()
+	f.reject()
 	if rejected {
 		t.Fatal("Reject after a failed Accept rejected the flow")
 	}
-	if _, err := f.Accept(); !errors.Is(err, ErrRejected) {
+	if _, err := f.accept(); !errors.Is(err, ErrRejected) {
 		t.Fatalf("Accept after a failed Accept = %v, want ErrRejected", err)
 	}
 }
@@ -90,7 +96,7 @@ func TestServeEndsTheFlow(t *testing.T) {
 	})
 	t.Run("accepted", func(t *testing.T) {
 		f, _, rejects, peer := testFlow()
-		Serve(context.Background(), netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) { f.Accept() }), f, 0, nil)
+		Serve(context.Background(), netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) { netflow.Accept(f) }), f, 0, nil)
 		if _, err := peer.Read(make([]byte, 1)); err == nil {
 			t.Fatal("the conn of the flow is still open")
 		}
@@ -117,7 +123,7 @@ func TestServeAnswerTimeout(t *testing.T) {
 		for rejects.Load() == 0 {
 			time.Sleep(time.Millisecond)
 		}
-		_, acceptErr = f.Accept()
+		_, acceptErr = netflow.Accept(f)
 	}), f, 10*time.Millisecond, log.New(lines, "", 0))
 	if !errors.Is(acceptErr, ErrRejected) {
 		t.Fatalf("Accept after the answer timeout = %v, want ErrRejected", acceptErr)
@@ -133,7 +139,7 @@ func TestServeAnswerTimeout(t *testing.T) {
 func TestServeAnswerTimeoutAfterAccept(t *testing.T) {
 	f, _, rejects, _ := testFlow()
 	Serve(context.Background(), netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
-		f.Accept()
+		netflow.Accept(f)
 		select {
 		case <-ctx.Done():
 			t.Error("the ctx of an accepted flow ended")
@@ -290,5 +296,268 @@ func TestServeAnswerTimeoutWithANilLogger(t *testing.T) {
 	}), f, 10*time.Millisecond, (*log.Logger)(nil))
 	if rejects.Load() != 1 {
 		t.Fatalf("reject called %d times, want 1", rejects.Load())
+	}
+}
+
+func TestNewFlowWithoutRejectPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("NewFlow without a Reject did not panic")
+		}
+	}()
+	NewFlow("tcp", target, client, nil, Refuse{Drop: func() {}})
+}
+
+func TestFlowDropAndRejectICMPRejectWithoutTheirOwn(t *testing.T) {
+	for name, refuse := range map[string]func(*Flow){
+		"Drop":       (*Flow).drop,
+		"RejectICMP": func(f *Flow) { f.rejectICMP(netflow.Unreachable(netflow.PortUnreachable)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, rejects, _ := testFlow()
+			refuse(f)
+			if rejects.Load() != 1 {
+				t.Fatalf("reject called %d times, want 1", rejects.Load())
+			}
+		})
+	}
+}
+
+func TestFlowDropOnce(t *testing.T) {
+	var drops atomic.Int32
+	f, accepts, rejects, _ := testFlowRefusing(Refuse{Drop: func() { drops.Add(1) }})
+	f.drop()
+	f.drop()
+	f.reject()
+	if _, err := f.accept(); !errors.Is(err, ErrRejected) {
+		t.Fatalf("Accept after Drop = %v, want ErrRejected", err)
+	}
+	if drops.Load() != 1 || accepts.Load() != 0 || rejects.Load() != 0 {
+		t.Fatalf("drop called %d times, accept %d, reject %d; want 1, 0, 0", drops.Load(), accepts.Load(), rejects.Load())
+	}
+}
+
+func TestFlowRejectICMPOnce(t *testing.T) {
+	var errs []netflow.ICMPError
+	f, _, rejects, _ := testFlowRefusing(Refuse{RejectICMP: func(e netflow.ICMPError) { errs = append(errs, e) }})
+	f.rejectICMP(netflow.Unreachable(netflow.AdminProhibited))
+	f.rejectICMP(netflow.TimeExceeded())
+	f.drop()
+	if _, err := f.accept(); !errors.Is(err, ErrRejected) {
+		t.Fatalf("Accept after RejectICMP = %v, want ErrRejected", err)
+	}
+	if len(errs) != 1 || errs[0] != netflow.Unreachable(netflow.AdminProhibited) || rejects.Load() != 0 {
+		t.Fatalf("RejectICMP called with %v, reject %d times; want [unreachable (prohibited)], 0", errs, rejects.Load())
+	}
+}
+
+func TestFlowRejectICMPRejectsAnErrorItsICMPCannotTell(t *testing.T) {
+	v6 := netip.MustParseAddrPort("[fd00::2]:40000")
+	for name, tt := range map[string]struct {
+		client netip.AddrPort
+		e      netflow.ICMPError
+	}{
+		"no error":                  {client, netflow.ICMPError{}},
+		"an unknown code":           {client, netflow.Unreachable(0)},
+		"an mtu past 16 bits":       {client, netflow.PacketTooBig(1 << 16)},
+		"an mtu below IPv6's least": {v6, netflow.PacketTooBig(1000)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			called, rejected := false, false
+			f := NewFlow("udp", target, tt.client, nil, Refuse{Reject: func() { rejected = true }, RejectICMP: func(netflow.ICMPError) { called = true }})
+			f.rejectICMP(tt.e)
+			if called || !rejected {
+				t.Fatalf("RejectICMP of %v called %v, rejected %v; want false, true", tt.e, called, rejected)
+			}
+		})
+	}
+}
+
+func TestFlowNotRefusedAfterAccept(t *testing.T) {
+	dropped, icmp := false, false
+	f, _, rejects, _ := testFlowRefusing(Refuse{
+		Drop:       func() { dropped = true },
+		RejectICMP: func(netflow.ICMPError) { icmp = true },
+	})
+	f.accept()
+	f.drop()
+	f.rejectICMP(netflow.Unreachable(netflow.PortUnreachable))
+	if dropped || icmp || rejects.Load() != 0 {
+		t.Fatalf("after Accept: dropped %v, rejected with an ICMP error %v, rejected %d times", dropped, icmp, rejects.Load())
+	}
+}
+
+// lingerConn is a conn with SetLinger, as a *net.TCPConn has, recording the linger set.
+type lingerConn struct {
+	net.Conn
+	linger atomic.Int32
+}
+
+func (c *lingerConn) SetLinger(sec int) error {
+	c.linger.Store(int32(sec) + 1)
+	return nil
+}
+
+// isFlowOf tells by network whether a flow is the flow of that network.
+var isFlowOf = map[string]func(netflow.Flow) bool{
+	"tcp":  func(f netflow.Flow) bool { _, ok := f.(netflow.TCPFlow); return ok },
+	"udp":  func(f netflow.Flow) bool { _, ok := f.(netflow.UDPFlow); return ok },
+	"icmp": func(f netflow.Flow) bool { _, ok := f.(netflow.ICMPFlow); return ok },
+}
+
+func TestServedIsTheFlowOfItsNetworkAlone(t *testing.T) {
+	for network := range isFlowOf {
+		served := NewFlow(network, target, client, nil, Refuse{Reject: func() {}}).Served()
+		if served.Network() != network || served.Target() != target || served.Client() != client {
+			t.Errorf("Served() of a %s flow is of %s %s -> %s", network, served.Network(), served.Client(), served.Target())
+		}
+		for other, is := range isFlowOf {
+			if is(served) != (other == network) {
+				t.Errorf("Served() of a %s flow, a %T: is a flow of %s %v", network, served, other, is(served))
+			}
+		}
+	}
+}
+
+func TestServedAnswersAsTheFlow(t *testing.T) {
+	f, accepts, rejects, _ := testFlow()
+	served := f.Served()
+	served.Reject()
+	if _, err := served.(netflow.TCPFlow).AcceptTCP(); !errors.Is(err, ErrRejected) {
+		t.Fatalf("AcceptTCP after Reject = %v, want ErrRejected", err)
+	}
+	if _, err := f.accept(); !errors.Is(err, ErrRejected) {
+		t.Fatalf("Accept of the flow after the Reject of Served = %v, want ErrRejected", err)
+	}
+	if accepts.Load() != 0 || rejects.Load() != 1 {
+		t.Fatalf("accept called %d times, reject %d, want 0 and 1", accepts.Load(), rejects.Load())
+	}
+}
+
+func TestServeServesTheFlowOfItsNetwork(t *testing.T) {
+	f, _, _, _ := testFlow()
+	var ok bool
+	Serve(context.Background(), netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
+		_, ok = f.(netflow.TCPFlow)
+	}), f, 0, nil)
+	if !ok {
+		t.Fatal("the handler was not served a netflow.TCPFlow")
+	}
+}
+
+func TestAcceptTCPGivesAConnTheMethodsItLacks(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	lc := &lingerConn{Conn: conn}
+	f := NewFlow("tcp", target, client, func() (net.Conn, error) { return lc, nil }, Refuse{Reject: func() {}})
+	tc, err := f.Served().(netflow.TCPFlow).AcceptTCP()
+	if err != nil {
+		t.Fatalf("AcceptTCP = %v", err)
+	}
+	if err := tc.CloseWrite(); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("CloseWrite of a conn without one = %v, want errors.ErrUnsupported", err)
+	}
+	tc.Reset()
+	if lc.linger.Load() != 1 {
+		t.Fatalf("Reset set the linger to %d, want 0", lc.linger.Load()-1)
+	}
+	if _, err := peer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("Reset left the conn open")
+	}
+}
+
+func TestAcceptTCPHandsOutATCPConnAsItIs(t *testing.T) {
+	var tc netflow.TCPConn = struct{ netflow.TCPConn }{}
+	f := NewFlow("tcp", target, client, func() (net.Conn, error) { return tc, nil }, Refuse{Reject: func() {}})
+	got, err := f.Served().(netflow.TCPFlow).AcceptTCP()
+	if err != nil || got != tc {
+		t.Fatalf("AcceptTCP = %v, %v; want the conn of accept", got, err)
+	}
+}
+
+func TestAcceptUDPOfAConnThatIsNoPacketConnFails(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	f := NewFlow("udp", target, client, func() (net.Conn, error) { return conn, nil }, Refuse{Reject: func() {}})
+	if _, err := f.Served().(netflow.UDPFlow).AcceptUDP(); err == nil {
+		t.Fatal("AcceptUDP of a conn that is no net.PacketConn succeeded")
+	}
+	if _, err := peer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the conn was left open")
+	}
+}
+
+func TestAcceptICMPGivesAConnAWriteICMPThatIsUnsupported(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	f := NewFlow("icmp", target, client, func() (net.Conn, error) { return conn, nil }, Refuse{Reject: func() {}})
+	ic, err := f.Served().(netflow.ICMPFlow).AcceptICMP()
+	if err != nil {
+		t.Fatalf("AcceptICMP = %v", err)
+	}
+	if err := ic.WriteICMP(netflow.Unreachable(netflow.HostUnreachable)); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("WriteICMP = %v, want errors.ErrUnsupported", err)
+	}
+}
+
+func TestPacketConnWriteICMPTo(t *testing.T) {
+	type sent struct {
+		target netip.AddrPort
+		e      netflow.ICMPError
+	}
+	var got []sent
+	conn := &PacketConn{Session: NewSession(0), Client: client, Target: target}
+	if err := conn.WriteICMPTo(netflow.Unreachable(netflow.PortUnreachable), target); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("WriteICMPTo without SendICMP = %v, want errors.ErrUnsupported", err)
+	}
+	conn.SendICMP = func(e netflow.ICMPError, target netip.AddrPort) error {
+		got = append(got, sent{target, e})
+		return nil
+	}
+	mapped := netip.AddrPortFrom(netip.AddrFrom16(target.Addr().As16()), target.Port())
+	if err := conn.WriteICMPTo(netflow.Unreachable(netflow.PortUnreachable), mapped); err != nil {
+		t.Fatalf("WriteICMPTo = %v", err)
+	}
+	if err := conn.WriteICMPTo(netflow.Unreachable(0), target); err == nil {
+		t.Fatal("WriteICMPTo of an unknown code succeeded")
+	}
+	conn.Close()
+	if err := conn.WriteICMPTo(netflow.Unreachable(netflow.HostUnreachable), target); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("WriteICMPTo once closed = %v, want net.ErrClosed", err)
+	}
+	if len(got) != 1 || got[0] != (sent{target, netflow.Unreachable(netflow.PortUnreachable)}) {
+		t.Fatalf("SendICMP called with %v, want once with %v unreachable (port)", got, target)
+	}
+}
+
+func TestAccepted(t *testing.T) {
+	outer, _, _, _ := testFlow()
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	var rejects atomic.Int32
+	f := Accepted(outer.Served(), conn, func() { rejects.Add(1) })
+	if f.Network() != "tcp" || f.Target() != target || f.Client() != client {
+		t.Fatalf("flow = %s %s -> %s, want tcp %s -> %s", f.Network(), f.Client(), f.Target(), client, target)
+	}
+	got, err := netflow.Accept(f)
+	if err != nil || got != conn {
+		t.Fatalf("Accept = %v, %v; want the conn", got, err)
+	}
+	f.Reject()
+	if rejects.Load() != 0 {
+		t.Fatal("Reject after Accept called reject")
+	}
+
+	f = Accepted(outer.Served(), conn, func() { rejects.Add(1) })
+	tf, ok := netflow.AsTCP(f)
+	if !ok {
+		t.Fatalf("Accepted of a tcp flow is %T, no TCPFlow", f)
+	}
+	tf.Drop()
+	if rejects.Load() != 1 {
+		t.Fatalf("Drop called reject %d times, want 1", rejects.Load())
+	}
+	if _, err := tf.AcceptTCP(); !errors.Is(err, ErrRejected) {
+		t.Fatalf("AcceptTCP after Drop = %v, want ErrRejected", err)
 	}
 }

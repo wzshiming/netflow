@@ -121,19 +121,17 @@ type Handler struct {
 // sends to, with every connection of theirs, telling the clients so, and
 // returns once their calls of ServeConn returned, then closes the session.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
-	if f.Network() != "udp" || h.TLSConfig == nil || h.ServeConn == nil {
+	udp, ok := netflow.AsUDP(f)
+	if !ok || h.TLSConfig == nil || h.ServeConn == nil {
 		f.Reject()
 		return
 	}
-	conn, err := f.Accept()
+	conn, err := udp.AcceptUDP()
 	if err != nil {
 		return
 	}
 	defer conn.Close()
-	pc, ok := conn.(net.PacketConn)
-	if !ok {
-		return
-	}
+	pc := net.PacketConn(conn)
 	client := addrport.Unmap(f.Client())
 	s := &session{
 		h:          h,

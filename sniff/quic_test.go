@@ -170,7 +170,7 @@ func TestHandlerServesOtherUDPAtOnce(t *testing.T) {
 	session.Send([]byte("to another"), other)
 	got := make(chan []string, 1)
 	h := &Handler{Timeout: testWait, Handler: netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			t.Error(err)
 			return

@@ -63,19 +63,28 @@ type Handler struct {
 }
 
 // ServeFlow dials the target of f before accepting it, so that a failed dial
-// resets the client. It then relays, passing half-closes on, until both
+// refuses the client as the target or the path to it refused the dial, as
+// [netflow.RefuseFor] does: a refused connection resets the client, an ICMP
+// error is sent it, and a dial that timed out drops the flow. A DialContext
+// that goes through a proxy tells an ICMP error by returning an
+// [netflow.ICMPError]. It then relays, passing half-closes on, until both
 // directions ended, ctx ends or HalfCloseTimeout passes, and closes both conns.
+// A conn that fails with a reset, as [netflow.IsReset] tells, has the other
+// reset too, with the Reset of the conn of f, see [netflow.TCPConn], or as the
+// conn dialled can be: what the target ends with, the client ends with, and the
+// other way round.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
-	if f.Network() != "tcp" {
+	tf, ok := netflow.AsTCP(f)
+	if !ok {
 		f.Reject()
 		return
 	}
 	remote, err := connwrap.DialOrZero(h.DialContext)(netflow.WithClientAddr(ctx, net.TCPAddrFromAddrPort(f.Client())), "tcp", f.Target().String())
 	if err != nil {
-		f.Reject()
+		netflow.RefuseFor(f, err)
 		return
 	}
-	conn, err := f.Accept()
+	conn, err := tf.AcceptTCP()
 	if err != nil {
 		remote.Close()
 		return
@@ -97,6 +106,11 @@ func tunnel(ctx context.Context, a, b net.Conn, idleFor time.Duration) {
 		a.Close()
 		b.Close()
 	}
+	// A conn is closed once: one closed already resets nothing.
+	resetBoth := sync.OnceFunc(func() {
+		connwrap.Reset(a)
+		connwrap.Reset(b)
+	})
 	defer closeBoth()
 	stop := context.AfterFunc(ctx, closeBoth)
 	defer stop()
@@ -116,7 +130,9 @@ func tunnel(ctx context.Context, a, b net.Conn, idleFor time.Duration) {
 	go ab.copy(touch, done)
 	go ba.copy(touch, done)
 	first := <-done
-	if !first.halfClosed {
+	if first.reset {
+		resetBoth()
+	} else if !first.halfClosed {
 		closeBoth()
 	} else {
 		idleMu.Lock()
@@ -130,7 +146,9 @@ func tunnel(ctx context.Context, a, b net.Conn, idleFor time.Duration) {
 			ab.watch()
 		}
 	}
-	<-done
+	if second := <-done; second.reset {
+		resetBoth()
+	}
 }
 
 // direction copies what src reads to dst.
@@ -142,6 +160,8 @@ type direction struct {
 	watched atomic.Bool
 	// halfClosed is set once the copy ended and passed the end on to dst.
 	halfClosed bool
+	// reset is set once the copy ended as a conn was reset.
+	reset bool
 }
 
 func newDirection(dst, src net.Conn) *direction {
@@ -165,6 +185,7 @@ func (d *direction) copy(touch func(), done chan<- *direction) {
 	if closer, ok := d.dst.(interface{ CloseWrite() error }); ok && err == nil {
 		d.halfClosed = closer.CloseWrite() == nil
 	}
+	d.reset = netflow.IsReset(err)
 	done <- d
 }
 
@@ -189,12 +210,13 @@ func (d *direction) watch() {
 // aLongTimeAgo is a deadline that has passed.
 var aLongTimeAgo = time.Unix(1, 0)
 
-// maxWrappers bounds how many wrappers interruptible looks through.
-const maxWrappers = 16
-
-// interruptible reports whether c is a socket of the standard library, or a wrapper that passes its reads, deadlines and copies on to one: a read deadline interrupts the read of such a socket and leaves it as it was, the next read goes on where the last one stopped. A conn of another kind may be left broken, crypto/tls leaves its conn so, or have no deadlines at all.
+// interruptible reports whether c is a socket of the standard library, or a
+// wrapper that passes its reads, deadlines and copies on to one: a read
+// deadline interrupts the read of such a socket and leaves it as it was, the
+// next read goes on where the last one stopped. A conn of another kind may be
+// left broken, crypto/tls leaves its conn so, or have no deadlines at all.
 func interruptible(c net.Conn) bool {
-	for range maxWrappers {
+	for range connwrap.MaxWrappers {
 		switch conn := c.(type) {
 		case *net.TCPConn, *net.UnixConn:
 			return true

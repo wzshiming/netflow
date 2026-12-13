@@ -15,11 +15,11 @@ package tls
 import (
 	"context"
 	"crypto/tls"
-	"net"
 	"time"
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/capture"
+	"github.com/wzshiming/netflow/internal/connwrap"
 	"github.com/wzshiming/netflow/internal/positive"
 )
 
@@ -31,10 +31,12 @@ var _ netflow.Handler = (*Handler)(nil)
 // and every flow while Config or Handler is nil.
 //
 // The flow Handler is served has the network, target and client of the flow
-// taken. Its Accept returns the TLS connection, a [*tls.Conn] whose handshake
-// is complete: Read and Write carry the bytes the connection protects, and
-// its ConnectionState tells the server name and the protocol the client asked
-// for. Its Reject closes the connection, the flow being accepted already.
+// taken. [netflow.Accept] returns the TLS connection, a [*tls.Conn] whose
+// handshake is complete, and its AcceptTCP returns it as a [netflow.TCPConn]:
+// Read and Write carry the bytes the connection protects, and the
+// ConnectionState of the *tls.Conn tells the server name and the protocol the
+// client asked for. Its Reject resets the connection under the TLS one, the
+// flow being accepted already.
 //
 // A flow whose handshake fails is closed, and Handler is not called for it.
 type Handler struct {
@@ -55,11 +57,12 @@ type Handler struct {
 // flow of the TLS connection, which it closes once that returns. A handshake
 // that fails, or that ctx ends, closes the connection.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
-	if f.Network() != "tcp" || h.Config == nil || h.Handler == nil {
+	tf, ok := netflow.AsTCP(f)
+	if !ok || h.Config == nil || h.Handler == nil {
 		f.Reject()
 		return
 	}
-	raw, err := f.Accept()
+	raw, err := tf.AcceptTCP()
 	if err != nil {
 		return
 	}
@@ -71,8 +74,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if err != nil {
 		return
 	}
-	// The flow is accepted already, so its Reject can only close the TLS connection.
-	h.Handler.ServeFlow(ctx, capture.NewFlow(f.Network(), f.Target(), f.Client(),
-		func() (net.Conn, error) { return conn, nil },
-		func() { conn.Close() }))
+	// The flow is accepted already, so its Reject can only reset the
+	// connection under the TLS one.
+	h.Handler.ServeFlow(ctx, capture.Accepted(f, conn, func() { connwrap.Reset(conn) }))
 }

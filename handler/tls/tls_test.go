@@ -113,7 +113,7 @@ func TestServesTheFlowOfATLSConnectionWithItsHandler(t *testing.T) {
 	}
 	flows := make(chan seen, 1)
 	h := &Handler{Config: serverConfig, Handler: netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			t.Errorf("Accept = %v", err)
 			return
@@ -260,7 +260,7 @@ func TestServesItsHandlerWithTheContextOfTheFlow(t *testing.T) {
 	serverConfig, clientConfig := testConfigs(t)
 	ended := make(chan error, 1)
 	h := &Handler{Config: serverConfig, HandshakeTimeout: testWait, Handler: netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
-		conn, err := f.Accept()
+		conn, err := netflow.Accept(f)
 		if err != nil {
 			return
 		}
@@ -295,7 +295,7 @@ func TestFlowOfATLSConnectionIsAnsweredOnce(t *testing.T) {
 		h := &Handler{Config: serverConfig, Handler: netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
 			f.Reject()
 			f.Reject()
-			_, err := f.Accept()
+			_, err := netflow.Accept(f)
 			accepts <- err
 		})}
 		env := testServe(t, h, "tcp")
@@ -311,12 +311,12 @@ func TestFlowOfATLSConnectionIsAnsweredOnce(t *testing.T) {
 	t.Run("Accept", func(t *testing.T) {
 		accepts := make(chan error, 1)
 		h := &Handler{Config: serverConfig, Handler: netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
-			conn, err := f.Accept()
+			conn, err := netflow.Accept(f)
 			if err != nil {
 				accepts <- fmt.Errorf("first Accept: %v", err)
 				return
 			}
-			if _, err := f.Accept(); err == nil {
+			if _, err := netflow.Accept(f); err == nil {
 				accepts <- fmt.Errorf("second Accept returned no error")
 				return
 			}

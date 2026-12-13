@@ -21,7 +21,7 @@ var (
 //
 // or, for HTTPS, with srv.ServeTLS(l, certFile, keyFile).
 //
-// An accepted conn is the one [Flow.Accept] returns, its RemoteAddr the client
+// An accepted conn is the one [Accept] returns, its RemoteAddr the client
 // of the flow and its LocalAddr the target the client dialled: for tcp a conn
 // with CloseWrite, for udp also a [net.PacketConn], for icmp the echo session.
 // A tcp conn that is an [io.ReaderFrom], as a [*net.TCPConn] is, is accepted as
@@ -94,7 +94,7 @@ func (l *Listener) Accept() (net.Conn, error) {
 		}
 		select {
 		case waiting := <-l.flows:
-			conn, err := waiting.flow.Accept()
+			conn, err := Accept(waiting.flow)
 			if err != nil {
 				waiting.conn <- nil
 				continue

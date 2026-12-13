@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/flowtest"
 )
 
@@ -43,8 +44,10 @@ type packet struct {
 type fakeSocket struct {
 	net.PacketConn
 	sent, received chan packet
-	closed         chan struct{}
-	closeOnce      sync.Once
+	// failures are the errors its reads are to fail with.
+	failures  chan error
+	closed    chan struct{}
+	closeOnce sync.Once
 }
 
 func (s *fakeSocket) WriteTo(b []byte, addr net.Addr) (int, error) {
@@ -60,6 +63,8 @@ func (s *fakeSocket) ReadFrom(b []byte) (int, net.Addr, error) {
 	select {
 	case p := <-s.received:
 		return copy(b, p.message), p.peer, nil
+	case err := <-s.failures:
+		return 0, nil, err
 	case <-s.closed:
 		return 0, nil, net.ErrClosed
 	}
@@ -75,28 +80,50 @@ type testEnv struct {
 	flow   *flowtest.Flow
 	client net.Conn
 	socket *fakeSocket
+	// icmpErrors receives the error of each WriteICMP of the conn of the flow.
+	icmpErrors chan netflow.ICMPError
 	// opened receives the family of each socket the handler opened.
 	opened chan bool
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
+// icmpErrorConn is the conn of a session that records its WriteICMP calls.
+type icmpErrorConn struct {
+	net.Conn
+	icmpErrors chan<- netflow.ICMPError
+}
+
+func (c icmpErrorConn) WriteICMP(e netflow.ICMPError) error {
+	c.icmpErrors <- e
+	return nil
+}
+
 // testServe serves h a flow of network from client to target, on a socket of the given kind.
 func testServe(t *testing.T, h *Handler, network string, client, target netip.Addr, datagram, kernelIdent bool) *testEnv {
+	t.Helper()
+	return testServeSocket(t, h, network, client, target, func(s *fakeSocket) *socket {
+		return &socket{PacketConn: s, datagram: datagram, kernelIdent: kernelIdent}
+	})
+}
+
+// testServeSocket serves h a flow of network from client to target, on the socket newSocket makes of the fake.
+func testServeSocket(t *testing.T, h *Handler, network string, client, target netip.Addr, newSocket func(*fakeSocket) *socket) *testEnv {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	served, ours := net.Pipe()
 	env := &testEnv{
-		client: ours,
-		socket: &fakeSocket{sent: make(chan packet, 64), received: make(chan packet, 64), closed: make(chan struct{})},
-		opened: make(chan bool, 1),
-		cancel: cancel,
-		done:   make(chan struct{}),
+		client:     ours,
+		socket:     &fakeSocket{sent: make(chan packet, 64), received: make(chan packet, 64), failures: make(chan error, 64), closed: make(chan struct{})},
+		opened:     make(chan bool, 1),
+		icmpErrors: make(chan netflow.ICMPError, 64),
+		cancel:     cancel,
+		done:       make(chan struct{}),
 	}
-	env.flow = flowtest.NewFlow(network, netip.AddrPortFrom(target, 0), netip.AddrPortFrom(client, 0x1234), served)
+	env.flow = flowtest.NewFlow(network, netip.AddrPortFrom(target, 0), netip.AddrPortFrom(client, 0x1234), icmpErrorConn{served, env.icmpErrors})
 	h.open = func(_ context.Context, ipv6 bool) (*socket, error) {
 		env.opened <- ipv6
-		return &socket{PacketConn: env.socket, datagram: datagram, kernelIdent: kernelIdent}, nil
+		return newSocket(env.socket), nil
 	}
 	go func() {
 		defer close(env.done)

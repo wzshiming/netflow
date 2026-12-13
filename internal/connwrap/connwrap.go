@@ -48,12 +48,48 @@ func (c Conn) CloseWrite() error {
 	return errors.ErrUnsupported
 }
 
+// Reset passes a reset on, as the function [Reset] does.
+func (c Conn) Reset() error { return Reset(c.Conn) }
+
+// MaxWrappers bounds how many wrappers a conn is looked through, by Reset and
+// by the TCP handler.
+const MaxWrappers = 16
+
+// Reset closes c so that its peer is reset where c can do so: with the Reset of
+// c, with SetLinger(0) before Close, as a [*net.TCPConn] has, or by resetting
+// the conn the NetConn of c returns, as a [*tls.Conn] has, and closing c. A
+// conn with none of them is closed.
+func Reset(c net.Conn) error {
+	var wrappers []net.Conn
+	defer func() {
+		for _, w := range wrappers {
+			w.Close()
+		}
+	}()
+	for range MaxWrappers {
+		switch conn := c.(type) {
+		case interface{ Reset() error }:
+			return conn.Reset()
+		case interface{ SetLinger(int) error }:
+			conn.SetLinger(0)
+			return c.Close()
+		case interface{ NetConn() net.Conn }:
+			wrappers = append(wrappers, c)
+			c = conn.NetConn()
+		default:
+			return c.Close()
+		}
+	}
+	return c.Close()
+}
+
 // ReadFrom writes what r reads with the ReadFrom of the conn, if it has one:
 // io.Copy between two sockets then moves the bytes inside the kernel, with
 // splice(2) on Linux.
 func (c Conn) ReadFrom(r io.Reader) (int64, error) { return io.Copy(c.Conn, r) }
 
-// WriteTo writes what the conn reads to w with the WriteTo of the conn, if it has one, see ReadFrom.
+// WriteTo writes what the conn reads to w with the WriteTo of the conn, if it
+// has one, see ReadFrom.
 func (c Conn) WriteTo(w io.Writer) (int64, error) { return io.Copy(w, c.Conn) }
 
 // RelayConn is the conn reads, writes, deadlines and copies are passed on to:
