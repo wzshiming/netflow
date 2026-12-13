@@ -51,8 +51,9 @@ func (c Conn) CloseWrite() error {
 // Reset passes a reset on, as the function [Reset] does.
 func (c Conn) Reset() error { return Reset(c.Conn) }
 
-// maxWrappers bounds how many wrappers Reset looks through.
-const maxWrappers = 16
+// MaxWrappers bounds how many wrappers a conn is looked through, by Reset and
+// by the TCP handler.
+const MaxWrappers = 16
 
 // Reset closes c so that its peer is reset where c can do so: with the Reset of
 // c, with SetLinger(0) before Close, as a [*net.TCPConn] has, or by resetting
@@ -65,7 +66,7 @@ func Reset(c net.Conn) error {
 			w.Close()
 		}
 	}()
-	for range maxWrappers {
+	for range MaxWrappers {
 		switch conn := c.(type) {
 		case interface{ Reset() error }:
 			return conn.Reset()
@@ -87,7 +88,8 @@ func Reset(c net.Conn) error {
 // splice(2) on Linux.
 func (c Conn) ReadFrom(r io.Reader) (int64, error) { return io.Copy(c.Conn, r) }
 
-// WriteTo writes what the conn reads to w with the WriteTo of the conn, if it has one, see ReadFrom.
+// WriteTo writes what the conn reads to w with the WriteTo of the conn, if it
+// has one, see ReadFrom.
 func (c Conn) WriteTo(w io.Writer) (int64, error) { return io.Copy(w, c.Conn) }
 
 // RelayConn is the conn reads, writes, deadlines and copies are passed on to:

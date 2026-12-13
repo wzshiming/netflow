@@ -4,8 +4,8 @@ import "strconv"
 
 // An UnreachableCode is why a flow is unreachable, as a Destination
 // Unreachable error, an [ICMPError] of [Unreachable], tells its client. Its
-// value is no ICMP code: those of ICMP and ICMPv6 differ, and ICMPv4 and
-// ICMPv6 return them.
+// value is no ICMP code: those of ICMP and ICMPv6 differ, and the ICMPv4 and
+// ICMPv6 of the ICMPError return them.
 type UnreachableCode uint8
 
 const (
@@ -24,9 +24,9 @@ const (
 	AdminProhibited
 )
 
-// ICMPv4 returns the code of an ICMP Destination Unreachable error, type 3,
+// icmpv4 returns the code of an ICMP Destination Unreachable error, type 3,
 // that tells c; ok is false for a c other than the constants.
-func (c UnreachableCode) ICMPv4() (code uint8, ok bool) {
+func (c UnreachableCode) icmpv4() (code uint8, ok bool) {
 	switch c {
 	case NetUnreachable:
 		return 0, true
@@ -40,9 +40,9 @@ func (c UnreachableCode) ICMPv4() (code uint8, ok bool) {
 	return 0, false
 }
 
-// ICMPv6 returns the code of an ICMPv6 Destination Unreachable error, type
+// icmpv6 returns the code of an ICMPv6 Destination Unreachable error, type
 // 1, that tells c; ok is false for a c other than the constants.
-func (c UnreachableCode) ICMPv6() (code uint8, ok bool) {
+func (c UnreachableCode) icmpv6() (code uint8, ok bool) {
 	switch c {
 	case NetUnreachable:
 		return 0, true

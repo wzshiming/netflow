@@ -14,8 +14,8 @@ var (
 	_ netflow.ICMPFlow = icmpFlow{}
 )
 
-// Served returns f as a handler is served it, a [netflow.Flow] that answers as
-// f does: for network "tcp", "udp" or "icmp" a [netflow.TCPFlow],
+// Served returns f as a handler is served it, the only way a handler answers
+// f: for network "tcp", "udp" or "icmp" a [netflow.TCPFlow],
 // [netflow.UDPFlow] or [netflow.ICMPFlow], whose accept of its network hands
 // out the conn of f with the methods of its network, see [NewFlow], and for
 // another network a flow that can only be rejected.
@@ -23,49 +23,54 @@ func (f *Flow) Served() netflow.Flow {
 	v := served{f}
 	switch f.network {
 	case "tcp":
-		return tcpFlow{refusable{v}}
+		return tcpFlow{v}
 	case "udp":
-		return udpFlow{refusable{v}}
+		return udpFlow{v}
 	case "icmp":
-		return icmpFlow{refusable{v}}
+		return icmpFlow{v}
 	}
 	return v
 }
 
-// served is a Flow as a handler is served it, with the methods of a netflow.Flow alone.
+// Accepted returns the flow a handler serves f on once it accepted f, with
+// conn: as package sniff serves what it sniffed and handler/tls the TLS
+// connection. It is the flow of the network of f, of its target and client,
+// whose accept hands out conn and whose refusals call reject, f being
+// accepted already.
+func Accepted(f netflow.Flow, conn net.Conn, reject func()) netflow.Flow {
+	return NewFlow(f.Network(), f.Target(), f.Client(), func() (net.Conn, error) { return conn, nil }, Refuse{Reject: reject}).Served()
+}
+
+// served is a Flow as a handler is served it.
 type served struct{ f *Flow }
 
-func (v served) Network() string        { return v.f.Network() }
-func (v served) Target() netip.AddrPort { return v.f.Target() }
-func (v served) Client() netip.AddrPort { return v.f.Client() }
-func (v served) Reject()                { v.f.Reject() }
-
-// refusable is a served flow that can also be refused with an ICMP error.
-type refusable struct{ served }
-
-func (v refusable) RejectICMP(e netflow.ICMPError) { v.f.RejectICMP(e) }
+func (v served) Network() string                { return v.f.Network() }
+func (v served) Target() netip.AddrPort         { return v.f.Target() }
+func (v served) Client() netip.AddrPort         { return v.f.Client() }
+func (v served) Reject()                        { v.f.reject() }
+func (v served) RejectICMP(e netflow.ICMPError) { v.f.rejectICMP(e) }
 
 // Accept accepts the flow with the conn as the accept of NewFlow returned it,
 // which [netflow.Accept] returns: a *tls.Conn stays one, for net/http to tell
 // that a request came over TLS.
-func (v refusable) Accept() (net.Conn, error) { return v.f.Accept() }
+func (v served) Accept() (net.Conn, error) { return v.f.accept() }
 
-type tcpFlow struct{ refusable }
+type tcpFlow struct{ served }
 
-func (v tcpFlow) Drop() { v.f.Drop() }
+func (v tcpFlow) Drop() { v.f.drop() }
 
 func (v tcpFlow) AcceptTCP() (netflow.TCPConn, error) {
-	conn, err := v.f.Accept()
+	conn, err := v.f.accept()
 	if err != nil {
 		return nil, err
 	}
 	return flowconn.TCP(conn), nil
 }
 
-type udpFlow struct{ refusable }
+type udpFlow struct{ served }
 
 func (v udpFlow) AcceptUDP() (netflow.UDPConn, error) {
-	conn, err := v.f.Accept()
+	conn, err := v.f.accept()
 	if err != nil {
 		return nil, err
 	}
@@ -77,10 +82,10 @@ func (v udpFlow) AcceptUDP() (netflow.UDPConn, error) {
 	return u, nil
 }
 
-type icmpFlow struct{ refusable }
+type icmpFlow struct{ served }
 
 func (v icmpFlow) AcceptICMP() (netflow.ICMPConn, error) {
-	conn, err := v.f.Accept()
+	conn, err := v.f.accept()
 	if err != nil {
 		return nil, err
 	}

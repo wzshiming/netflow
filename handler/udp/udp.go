@@ -85,12 +85,12 @@ type Handler struct {
 // [netflow.ICMPErrorOf] finds it, has the client told so with the WriteICMPTo
 // of [netflow.UDPConn], as it would be without the relay: as the target refused
 // a datagram, or as it or its network cannot be reached, or as a DialContext
-// through a proxy tells with a [netflow.ICMPError]; a UDP socket of package net is told of neither a refused datagram nor
-// a network that cannot be reached on Windows, and tells the relay nothing
-// there. A session holds at most MaxTargets such targets, dropping the idlest
-// for one more, and drops a target idle for IdleTimeout: the conn of a dropped
-// target is closed, a dial of it still under way has its ctx ended, and its
-// next datagram dials again.
+// through a proxy tells with a [netflow.ICMPError]; a UDP socket of package net
+// is told of neither a refused datagram nor a network that cannot be reached on
+// Windows, and tells the relay nothing there. A session holds at most
+// MaxTargets such targets, dropping the idlest for one more, and drops a target
+// idle for IdleTimeout: the conn of a dropped target is closed, a dial of it
+// still under way has its ctx ended, and its next datagram dials again.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	uf, ok := netflow.AsUDP(f)
 	if !ok {

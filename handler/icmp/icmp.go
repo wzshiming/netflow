@@ -1,7 +1,8 @@
 // Package icmp provides [netflow.Handler] implementations for ICMP echo
 // sessions. A [Handler] relays the echo requests of a session to their target
 // through an ICMP socket of the machine itself, and the echo replies and the
-// ICMP errors about them back to the client, as no proxy carries ICMP. An [Echo] answers them itself.
+// ICMP errors about them back to the client, as no proxy carries ICMP. An
+// [Echo] answers them itself.
 //
 // Register them on a [netflow.ServeMux] for the "icmp" network; the package
 // registers nothing itself:

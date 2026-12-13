@@ -1,15 +1,15 @@
 // Package capture provides what a capture builds the flows it takes with: a
 // [Flow] that keeps the answer of its handler, and is served to it as the
 // [netflow.TCPFlow], [netflow.UDPFlow] or [netflow.ICMPFlow] of its network,
-// [Serve] that runs a handler on one, the [Sessions] that carry the datagrams of the UDP and ICMP flows, and
-// the [PacketConn] a UDP session is served as.
+// [Serve] that runs a handler on one, the [Sessions] that carry the datagrams
+// of the UDP and ICMP flows, and the [PacketConn] a UDP session is served as.
 //
-// A capture supplies what is particular to it: how a connection is accepted
-// or refused, in as many of the ways of [netflow.Flow] as it can, and how a datagram is read and carried
-// back to its client. What a handler sees of a flow, that it is answered once,
-// that it is rejected once left unanswered for too long, and that it ends with
-// its handler, is the same for every capture, and it is what this package
-// keeps.
+// A capture supplies what is particular to it: how a connection is accepted or
+// refused, in as many of the ways of [netflow.Flow] as it can, and how a
+// datagram is read and carried back to its client. What a handler sees of a
+// flow, that it is answered once, that it is rejected once left unanswered for
+// too long, and that it ends with its handler, is the same for every capture,
+// and it is what this package keeps.
 package capture
 
 import (
@@ -28,22 +28,23 @@ import (
 )
 
 var (
-	// ErrAccepted is the error of an Accept after the flow was accepted.
+	// ErrAccepted is the error of an accept of a served flow after the flow
+	// was accepted.
 	ErrAccepted = errors.New("netflow: flow already accepted")
-	// ErrRejected is the error of an Accept after the flow was rejected.
+	// ErrRejected is the error of an accept of a served flow after the flow
+	// was refused.
 	ErrRejected = errors.New("netflow: flow already rejected")
 )
 
 // Flow is a flow whose capture supplies how it is accepted and how it is
 // refused, only one of which is called, once.
 //
-// A handler is served the [netflow.Flow] that [Flow.Served] returns, which
-// answers as the Flow does, and is a [netflow.TCPFlow], [netflow.UDPFlow] or
-// [netflow.ICMPFlow] by its network.
+// A handler answers it through the [netflow.Flow] that [Flow.Served] returns,
+// a [netflow.TCPFlow], [netflow.UDPFlow] or [netflow.ICMPFlow] by its network.
 type Flow struct {
 	network        string
 	target, client netip.AddrPort
-	accept         func() (net.Conn, error)
+	open           func() (net.Conn, error)
 	refuse         Refuse
 
 	mu       sync.Mutex
@@ -66,22 +67,22 @@ type Refuse struct {
 	RejectICMP func(e netflow.ICMPError)
 }
 
-// NewFlow returns the flow of network from client to target. Its Accept
-// calls accept and hands out the conn it returns, its Reject, Drop and
-// RejectICMP call those of refuse; only one of them is called, once. It
-// panics if refuse has no Reject.
+// NewFlow returns the flow of network from client to target. Accepting it, as
+// [Flow.Served] returns it, calls accept and hands out the conn it returns;
+// its Reject, Drop and RejectICMP call those of refuse; only one of them is
+// called, once. It panics if refuse has no Reject.
 //
 // For network "tcp", "udp" or "icmp" the conn is best a [netflow.TCPConn],
 // [netflow.UDPConn] or [netflow.ICMPConn]. Where it lacks their methods, the
-// accept of the network the handler calls hands it out with them: a Reset that
-// does what it can, see [netflow.TCPConn], and a CloseWrite, a WriteICMPTo and a
-// WriteICMP that fail with [errors.ErrUnsupported]. The conn of a "udp" flow must be a
-// [net.PacketConn].
+// accept of the network the handler calls hands it out with them: a Reset
+// that does what it can, see [netflow.TCPConn], and a CloseWrite, a
+// WriteICMPTo and a WriteICMP that fail with [errors.ErrUnsupported]. The conn
+// of a "udp" flow must be a [net.PacketConn].
 func NewFlow(network string, target, client netip.AddrPort, accept func() (net.Conn, error), refuse Refuse) *Flow {
 	if refuse.Reject == nil {
 		panic("capture: NewFlow without a Reject")
 	}
-	return &Flow{network: network, target: target, client: client, accept: accept, refuse: refuse}
+	return &Flow{network: network, target: target, client: client, open: accept, refuse: refuse}
 }
 
 // Network returns the network of the flow.
@@ -93,11 +94,11 @@ func (f *Flow) Target() netip.AddrPort { return f.target }
 // Client returns the source of the flow.
 func (f *Flow) Client() netip.AddrPort { return f.client }
 
-// Accept answers the flow with the conn of the accept of [NewFlow]. It fails
-// with [ErrAccepted] or [ErrRejected] once the flow is answered, the latter
-// once it is refused in any way, and with the error of accept, which answers
-// the flow all the same.
-func (f *Flow) Accept() (net.Conn, error) {
+// accept answers the flow with the conn of the accept of NewFlow. It fails
+// with ErrAccepted or ErrRejected once the flow is answered, the latter once
+// it is refused in any way, and with the error of accept, which answers the
+// flow all the same.
+func (f *Flow) accept() (net.Conn, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.answered {
@@ -107,7 +108,7 @@ func (f *Flow) Accept() (net.Conn, error) {
 		return nil, ErrRejected
 	}
 	f.answered = true
-	conn, err := f.accept()
+	conn, err := f.open()
 	if err != nil {
 		return nil, err
 	}
@@ -115,18 +116,18 @@ func (f *Flow) Accept() (net.Conn, error) {
 	return conn, nil
 }
 
-// Reject refuses the flow with the Reject of its [Refuse], unless it is
+// reject refuses the flow with the Reject of its Refuse, unless it is
 // answered already.
-func (f *Flow) Reject() { f.answer(f.refuse.Reject) }
+func (f *Flow) reject() { f.answer(f.refuse.Reject) }
 
-// Drop refuses the flow with the Drop of its [Refuse], or its Reject without
+// drop refuses the flow with the Drop of its Refuse, or its Reject without
 // one, unless it is answered already.
-func (f *Flow) Drop() { f.answer(f.refuse.Drop) }
+func (f *Flow) drop() { f.answer(f.refuse.Drop) }
 
-// RejectICMP refuses the flow with the RejectICMP of its [Refuse] and e,
-// unless it is answered already. Without one, or for an e the ICMP of the
-// flow cannot tell, ICMPv6 for an IPv6 client, it calls its Reject instead.
-func (f *Flow) RejectICMP(e netflow.ICMPError) {
+// rejectICMP refuses the flow with the RejectICMP of its Refuse and e, unless
+// it is answered already. Without one, or for an e the ICMP of the flow cannot
+// tell, ICMPv6 for an IPv6 client, it calls its Reject instead.
+func (f *Flow) rejectICMP(e netflow.ICMPError) {
 	if flowconn.CheckICMP(e, f.client.Addr().Unmap().Is6()) != nil || f.refuse.RejectICMP == nil {
 		f.answer(nil)
 		return
@@ -166,7 +167,7 @@ func (f *Flow) expire(cancel context.CancelFunc) bool {
 
 // end rejects the flow if unanswered and closes its accepted conn.
 func (f *Flow) end() {
-	f.Reject()
+	f.reject()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.conn != nil {
@@ -175,9 +176,9 @@ func (f *Flow) end() {
 }
 
 // Serve runs h on f, as [Flow.Served] returns it, with ctx, as the
-// [netflow.Handler] contract has it, and
-// returns once the flow is over: once h returned, f is rejected if it was left
-// unanswered, and the conn it was accepted with is closed.
+// [netflow.Handler] contract has it, and returns once the flow is over: once h
+// returned, f is rejected if it was left unanswered, and the conn it was
+// accepted with is closed.
 //
 // An answerTimeout other than 0 bounds how long h may leave f neither
 // accepted nor rejected: f is rejected then, and the ctx of h ended first.

@@ -138,11 +138,20 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		f.Reject()
 		return
 	}
-	if f.Network() != "tcp" && f.Network() != "udp" {
+	var (
+		conn net.Conn
+		udp  netflow.UDPConn
+		err  error
+	)
+	if uf, ok := netflow.AsUDP(f); ok {
+		udp, err = uf.AcceptUDP()
+		conn = udp
+	} else if tf, ok := netflow.AsTCP(f); ok {
+		conn, err = tf.AcceptTCP()
+	} else {
 		h.Handler.ServeFlow(ctx, f)
 		return
 	}
-	conn, err := netflow.Accept(f)
 	if err != nil {
 		return
 	}
@@ -156,8 +165,8 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if err := conn.SetReadDeadline(time.Now().Add(positive.Or(h.Timeout, 300*time.Millisecond))); err != nil {
 		stop()
 		served = conn
-	} else if pc, ok := conn.(net.PacketConn); ok && f.Network() == "udp" {
-		domain, served = h.sniffQUIC(conn, pc, f.Target())
+	} else if udp != nil {
+		domain, served = h.sniffQUIC(udp, f.Target())
 	} else {
 		domain, served = sniffTCP(conn)
 		reject = func() error { return connwrap.Reset(conn) }
@@ -165,14 +174,13 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if !stop() {
 		return
 	}
-	// A conn whose peer closed may refuse a deadline, and has nothing left to read.
+	// A conn whose peer closed may refuse a deadline, and has nothing left to
+	// read.
 	conn.SetReadDeadline(time.Time{})
 	if domain != "" {
 		ctx = netflow.WithDomain(ctx, domain)
 	}
-	inner := capture.NewFlow(f.Network(), f.Target(), f.Client(),
-		func() (net.Conn, error) { return served, nil },
-		capture.Refuse{Reject: func() { reject() }}).Served()
+	inner := capture.Accepted(f, served, func() { reject() })
 	h.Handler.ServeFlow(ctx, inner)
 	inner.Reject()
 }
@@ -274,8 +282,8 @@ func (c *replayConn) WriteTo(w io.Writer) (int64, error) {
 }
 
 // sniffQUIC reads the datagrams of the session conn, whose PacketConn is pc, until those to target tell the server name of a QUIC ClientHello, or that they tell none, or its read deadline passes. A first datagram with a short header carries on a connection that another session began, as a client whose address changed sends it: the domain is that of the connection, if its connection ID is one the server chose in a session sniffed before. It returns the domain, "" for none, and the conn that reads the datagrams read before the rest.
-func (h *Handler) sniffQUIC(conn net.Conn, pc net.PacketConn, target netip.AddrPort) (string, net.Conn) {
-	rec := &datagramRecorder{pc: pc, target: target}
+func (h *Handler) sniffQUIC(conn netflow.UDPConn, target netip.AddrPort) (string, net.Conn) {
+	rec := &datagramRecorder{pc: conn, target: target}
 	host, err := quicsni.Host(rec)
 	domain := domainName(host)
 	if err != nil {
@@ -284,7 +292,7 @@ func (h *Handler) sniffQUIC(conn net.Conn, pc net.PacketConn, target netip.AddrP
 			domain = h.quicIDs().Lookup(target, first)
 		}
 	}
-	replayed := &replayPacketConn{Conn: conn, pc: pc, queued: rec.datagrams}
+	replayed := &replayPacketConn{UDPConn: conn, queued: rec.datagrams}
 	if domain == "" {
 		return "", replayed
 	}
@@ -327,24 +335,15 @@ func (rec *datagramRecorder) first() []byte {
 	return nil
 }
 
-// replayPacketConn is the conn of a session that reads the datagrams queued before those of its PacketConn.
+// replayPacketConn is the conn of a session that reads the datagrams queued before those of the session.
 type replayPacketConn struct {
-	net.Conn
-	pc net.PacketConn
+	netflow.UDPConn
 
 	mu     sync.Mutex
 	queued []datagram
 }
 
 var _ netflow.UDPConn = (*replayPacketConn)(nil)
-
-// WriteICMPTo sends the client an ICMP error with the WriteICMPTo of the conn of the session.
-func (c *replayPacketConn) WriteICMPTo(e netflow.ICMPError, target netip.AddrPort) error {
-	if uc, ok := c.Conn.(netflow.UDPConn); ok {
-		return uc.WriteICMPTo(e, target)
-	}
-	return errors.ErrUnsupported
-}
 
 // ReadFrom returns the next datagram queued, else the next of the session.
 func (c *replayPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
@@ -356,16 +355,11 @@ func (c *replayPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 		return copy(b, d.payload), d.addr, nil
 	}
 	c.mu.Unlock()
-	return c.pc.ReadFrom(b)
+	return c.UDPConn.ReadFrom(b)
 }
 
 // Read returns the payload of the datagram ReadFrom would.
 func (c *replayPacketConn) Read(b []byte) (int, error) {
 	n, _, err := c.ReadFrom(b)
 	return n, err
-}
-
-// WriteTo sends b to the client from addr.
-func (c *replayPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
-	return c.pc.WriteTo(b, addr)
 }

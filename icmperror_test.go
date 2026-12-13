@@ -68,18 +68,18 @@ func TestUnreachableCodes(t *testing.T) {
 		{netflow.PortUnreachable, "port", 3, 4},
 		{netflow.AdminProhibited, "prohibited", 13, 1},
 	} {
-		v4, ok4 := tt.code.ICMPv4()
-		v6, ok6 := tt.code.ICMPv6()
+		_, v4, _, ok4 := netflow.Unreachable(tt.code).ICMPv4()
+		_, v6, _, ok6 := netflow.Unreachable(tt.code).ICMPv6()
 		if tt.code.String() != tt.name || v4 != tt.v4 || !ok4 || v6 != tt.v6 || !ok6 {
-			t.Errorf("%d: %q, ICMPv4 %d %v, ICMPv6 %d %v; want %q, %d, %d", tt.code, tt.code, v4, ok4, v6, ok6, tt.name, tt.v4, tt.v6)
+			t.Errorf("%d: %q, ICMPv4 code %d %v, ICMPv6 code %d %v; want %q, %d, %d", tt.code, tt.code, v4, ok4, v6, ok6, tt.name, tt.v4, tt.v6)
 		}
 	}
 	for _, code := range []netflow.UnreachableCode{0, netflow.AdminProhibited + 1} {
-		if _, ok := code.ICMPv4(); ok {
-			t.Errorf("%d.ICMPv4 ok", code)
+		if _, _, _, ok := netflow.Unreachable(code).ICMPv4(); ok {
+			t.Errorf("Unreachable(%d).ICMPv4 ok", code)
 		}
-		if _, ok := code.ICMPv6(); ok {
-			t.Errorf("%d.ICMPv6 ok", code)
+		if _, _, _, ok := netflow.Unreachable(code).ICMPv6(); ok {
+			t.Errorf("Unreachable(%d).ICMPv6 ok", code)
 		}
 		if want := fmt.Sprintf("UnreachableCode(%d)", code); code.String() != want {
 			t.Errorf("String() = %q, want %q", code.String(), want)

@@ -15,7 +15,6 @@ package tls
 import (
 	"context"
 	"crypto/tls"
-	"net"
 	"time"
 
 	"github.com/wzshiming/netflow"
@@ -36,7 +35,8 @@ var _ netflow.Handler = (*Handler)(nil)
 // handshake is complete, and its AcceptTCP returns it as a [netflow.TCPConn]:
 // Read and Write carry the bytes the connection protects, and the
 // ConnectionState of the *tls.Conn tells the server name and the protocol the
-// client asked for. Its Reject closes the connection, the flow being accepted already.
+// client asked for. Its Reject resets the connection under the TLS one, the
+// flow being accepted already.
 //
 // A flow whose handshake fails is closed, and Handler is not called for it.
 type Handler struct {
@@ -74,8 +74,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if err != nil {
 		return
 	}
-	// The flow is accepted already, so its Reject can only reset the connection under the TLS one.
-	h.Handler.ServeFlow(ctx, capture.NewFlow(f.Network(), f.Target(), f.Client(),
-		func() (net.Conn, error) { return conn, nil },
-		capture.Refuse{Reject: func() { connwrap.Reset(conn) }}).Served())
+	// The flow is accepted already, so its Reject can only reset the
+	// connection under the TLS one.
+	h.Handler.ServeFlow(ctx, capture.Accepted(f, conn, func() { connwrap.Reset(conn) }))
 }

@@ -14,7 +14,6 @@ package flowlog
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -205,9 +204,9 @@ func (f *logFlow) count(conn net.Conn) *logConn {
 	return lc
 }
 
-// countPackets returns conn, a session whose datagrams pc reads and writes, counting its bytes and logging each further target the client sends to.
-func (f *logFlow) countPackets(conn net.Conn, pc net.PacketConn) *logPacketConn {
-	return &logPacketConn{logConn: f.count(conn), pc: pc, logger: f.logger, client: f.Client(), seen: map[netip.AddrPort]struct{}{addrport.Unmap(f.Target()): {}}}
+// countPackets returns conn, a UDP session, counting its bytes and logging each further target the client sends to.
+func (f *logFlow) countPackets(conn netflow.UDPConn) *logPacketConn {
+	return &logPacketConn{logConn: f.count(conn), pc: conn, logger: f.logger, client: f.Client(), seen: map[netip.AddrPort]struct{}{addrport.Unmap(f.Target()): {}}}
 }
 
 // logTCPFlow is a logFlow of a netflow.TCPFlow.
@@ -243,7 +242,7 @@ func (f logUDPFlow) AcceptUDP() (netflow.UDPConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return f.countPackets(conn, conn), nil
+	return f.countPackets(conn), nil
 }
 
 // logICMPFlow is a logFlow of a netflow.ICMPFlow.
@@ -333,7 +332,7 @@ const maxSeen = 1024
 // logPacketConn is the conn of a UDP session, which also logs each target its client first sends to after the flow's own.
 type logPacketConn struct {
 	*logConn
-	pc     net.PacketConn
+	pc     netflow.UDPConn
 	logger Logger
 	client netip.AddrPort
 	mu     sync.Mutex
@@ -375,12 +374,9 @@ func (c *logPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	return n, addr, err
 }
 
-// WriteICMPTo sends the client an ICMP error with the WriteICMPTo of the session it wraps, if it has one.
+// WriteICMPTo sends the client an ICMP error with the WriteICMPTo of the session it wraps.
 func (c *logPacketConn) WriteICMPTo(e netflow.ICMPError, target netip.AddrPort) error {
-	if uc, ok := c.pc.(netflow.UDPConn); ok {
-		return uc.WriteICMPTo(e, target)
-	}
-	return errors.ErrUnsupported
+	return c.pc.WriteICMPTo(e, target)
 }
 
 func (c *logPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {

@@ -46,13 +46,13 @@ func TestFlowAddresses(t *testing.T) {
 
 func TestFlowAcceptOnce(t *testing.T) {
 	f, accepts, rejects, _ := testFlow()
-	if _, err := f.Accept(); err != nil {
+	if _, err := f.accept(); err != nil {
 		t.Fatalf("Accept = %v", err)
 	}
-	if _, err := f.Accept(); !errors.Is(err, ErrAccepted) {
+	if _, err := f.accept(); !errors.Is(err, ErrAccepted) {
 		t.Fatalf("second Accept = %v, want ErrAccepted", err)
 	}
-	f.Reject()
+	f.reject()
 	if accepts.Load() != 1 || rejects.Load() != 0 {
 		t.Fatalf("accept called %d times, reject %d, want 1 and 0", accepts.Load(), rejects.Load())
 	}
@@ -60,9 +60,9 @@ func TestFlowAcceptOnce(t *testing.T) {
 
 func TestFlowRejectOnce(t *testing.T) {
 	f, accepts, rejects, _ := testFlow()
-	f.Reject()
-	f.Reject()
-	if _, err := f.Accept(); !errors.Is(err, ErrRejected) {
+	f.reject()
+	f.reject()
+	if _, err := f.accept(); !errors.Is(err, ErrRejected) {
 		t.Fatalf("Accept after Reject = %v, want ErrRejected", err)
 	}
 	if accepts.Load() != 0 || rejects.Load() != 1 {
@@ -74,14 +74,14 @@ func TestFlowAcceptErrorAnswers(t *testing.T) {
 	failed := errors.New("failed")
 	rejected := false
 	f := NewFlow("tcp", target, client, func() (net.Conn, error) { return nil, failed }, Refuse{Reject: func() { rejected = true }})
-	if _, err := f.Accept(); err != failed {
+	if _, err := f.accept(); err != failed {
 		t.Fatalf("Accept = %v, want %v", err, failed)
 	}
-	f.Reject()
+	f.reject()
 	if rejected {
 		t.Fatal("Reject after a failed Accept rejected the flow")
 	}
-	if _, err := f.Accept(); !errors.Is(err, ErrRejected) {
+	if _, err := f.accept(); !errors.Is(err, ErrRejected) {
 		t.Fatalf("Accept after a failed Accept = %v, want ErrRejected", err)
 	}
 }
@@ -310,8 +310,8 @@ func TestNewFlowWithoutRejectPanics(t *testing.T) {
 
 func TestFlowDropAndRejectICMPRejectWithoutTheirOwn(t *testing.T) {
 	for name, refuse := range map[string]func(*Flow){
-		"Drop":       (*Flow).Drop,
-		"RejectICMP": func(f *Flow) { f.RejectICMP(netflow.Unreachable(netflow.PortUnreachable)) },
+		"Drop":       (*Flow).drop,
+		"RejectICMP": func(f *Flow) { f.rejectICMP(netflow.Unreachable(netflow.PortUnreachable)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _, rejects, _ := testFlow()
@@ -326,10 +326,10 @@ func TestFlowDropAndRejectICMPRejectWithoutTheirOwn(t *testing.T) {
 func TestFlowDropOnce(t *testing.T) {
 	var drops atomic.Int32
 	f, accepts, rejects, _ := testFlowRefusing(Refuse{Drop: func() { drops.Add(1) }})
-	f.Drop()
-	f.Drop()
-	f.Reject()
-	if _, err := f.Accept(); !errors.Is(err, ErrRejected) {
+	f.drop()
+	f.drop()
+	f.reject()
+	if _, err := f.accept(); !errors.Is(err, ErrRejected) {
 		t.Fatalf("Accept after Drop = %v, want ErrRejected", err)
 	}
 	if drops.Load() != 1 || accepts.Load() != 0 || rejects.Load() != 0 {
@@ -340,10 +340,10 @@ func TestFlowDropOnce(t *testing.T) {
 func TestFlowRejectICMPOnce(t *testing.T) {
 	var errs []netflow.ICMPError
 	f, _, rejects, _ := testFlowRefusing(Refuse{RejectICMP: func(e netflow.ICMPError) { errs = append(errs, e) }})
-	f.RejectICMP(netflow.Unreachable(netflow.AdminProhibited))
-	f.RejectICMP(netflow.TimeExceeded())
-	f.Drop()
-	if _, err := f.Accept(); !errors.Is(err, ErrRejected) {
+	f.rejectICMP(netflow.Unreachable(netflow.AdminProhibited))
+	f.rejectICMP(netflow.TimeExceeded())
+	f.drop()
+	if _, err := f.accept(); !errors.Is(err, ErrRejected) {
 		t.Fatalf("Accept after RejectICMP = %v, want ErrRejected", err)
 	}
 	if len(errs) != 1 || errs[0] != netflow.Unreachable(netflow.AdminProhibited) || rejects.Load() != 0 {
@@ -365,7 +365,7 @@ func TestFlowRejectICMPRejectsAnErrorItsICMPCannotTell(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			called, rejected := false, false
 			f := NewFlow("udp", target, tt.client, nil, Refuse{Reject: func() { rejected = true }, RejectICMP: func(netflow.ICMPError) { called = true }})
-			f.RejectICMP(tt.e)
+			f.rejectICMP(tt.e)
 			if called || !rejected {
 				t.Fatalf("RejectICMP of %v called %v, rejected %v; want false, true", tt.e, called, rejected)
 			}
@@ -379,9 +379,9 @@ func TestFlowNotRefusedAfterAccept(t *testing.T) {
 		Drop:       func() { dropped = true },
 		RejectICMP: func(netflow.ICMPError) { icmp = true },
 	})
-	f.Accept()
-	f.Drop()
-	f.RejectICMP(netflow.Unreachable(netflow.PortUnreachable))
+	f.accept()
+	f.drop()
+	f.rejectICMP(netflow.Unreachable(netflow.PortUnreachable))
 	if dropped || icmp || rejects.Load() != 0 {
 		t.Fatalf("after Accept: dropped %v, rejected with an ICMP error %v, rejected %d times", dropped, icmp, rejects.Load())
 	}
@@ -426,7 +426,7 @@ func TestServedAnswersAsTheFlow(t *testing.T) {
 	if _, err := served.(netflow.TCPFlow).AcceptTCP(); !errors.Is(err, ErrRejected) {
 		t.Fatalf("AcceptTCP after Reject = %v, want ErrRejected", err)
 	}
-	if _, err := f.Accept(); !errors.Is(err, ErrRejected) {
+	if _, err := f.accept(); !errors.Is(err, ErrRejected) {
 		t.Fatalf("Accept of the flow after the Reject of Served = %v, want ErrRejected", err)
 	}
 	if accepts.Load() != 0 || rejects.Load() != 1 {
@@ -527,5 +527,37 @@ func TestPacketConnWriteICMPTo(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != (sent{target, netflow.Unreachable(netflow.PortUnreachable)}) {
 		t.Fatalf("SendICMP called with %v, want once with %v unreachable (port)", got, target)
+	}
+}
+
+func TestAccepted(t *testing.T) {
+	outer, _, _, _ := testFlow()
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	var rejects atomic.Int32
+	f := Accepted(outer.Served(), conn, func() { rejects.Add(1) })
+	if f.Network() != "tcp" || f.Target() != target || f.Client() != client {
+		t.Fatalf("flow = %s %s -> %s, want tcp %s -> %s", f.Network(), f.Client(), f.Target(), client, target)
+	}
+	got, err := netflow.Accept(f)
+	if err != nil || got != conn {
+		t.Fatalf("Accept = %v, %v; want the conn", got, err)
+	}
+	f.Reject()
+	if rejects.Load() != 0 {
+		t.Fatal("Reject after Accept called reject")
+	}
+
+	f = Accepted(outer.Served(), conn, func() { rejects.Add(1) })
+	tf, ok := netflow.AsTCP(f)
+	if !ok {
+		t.Fatalf("Accepted of a tcp flow is %T, no TCPFlow", f)
+	}
+	tf.Drop()
+	if rejects.Load() != 1 {
+		t.Fatalf("Drop called reject %d times, want 1", rejects.Load())
+	}
+	if _, err := tf.AcceptTCP(); !errors.Is(err, ErrRejected) {
+		t.Fatalf("AcceptTCP after Drop = %v, want ErrRejected", err)
 	}
 }

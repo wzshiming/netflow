@@ -80,7 +80,7 @@ func (e ICMPError) TimeExceeded() bool { return e.kind == timeExceededKind }
 func (e ICMPError) ICMPv4() (typ, code uint8, rest uint32, ok bool) {
 	switch e.kind {
 	case unreachableKind:
-		code, ok := e.code.ICMPv4()
+		code, ok := e.code.icmpv4()
 		return icmpv4Unreachable, code, 0, ok
 	case packetTooBigKind:
 		return icmpv4Unreachable, icmpv4FragNeeded, e.mtu, e.mtu >= minMTU4 && e.mtu <= 0xffff
@@ -97,7 +97,7 @@ func (e ICMPError) ICMPv4() (typ, code uint8, rest uint32, ok bool) {
 func (e ICMPError) ICMPv6() (typ, code uint8, rest uint32, ok bool) {
 	switch e.kind {
 	case unreachableKind:
-		code, ok := e.code.ICMPv6()
+		code, ok := e.code.icmpv6()
 		return icmpv6Unreachable, code, 0, ok
 	case packetTooBigKind:
 		return icmpv6PacketTooBig, 0, e.mtu, e.mtu >= minMTU6

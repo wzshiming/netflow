@@ -69,9 +69,10 @@ type Handler struct {
 // that goes through a proxy tells an ICMP error by returning an
 // [netflow.ICMPError]. It then relays, passing half-closes on, until both
 // directions ended, ctx ends or HalfCloseTimeout passes, and closes both conns.
-// A conn that fails with a reset, as [netflow.IsReset] tells, has the other reset too, with the Reset of the
-// conn of f, see [netflow.TCPConn], or as the conn dialled can be: what the
-// target ends with, the client ends with, and the other way round.
+// A conn that fails with a reset, as [netflow.IsReset] tells, has the other
+// reset too, with the Reset of the conn of f, see [netflow.TCPConn], or as the
+// conn dialled can be: what the target ends with, the client ends with, and the
+// other way round.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	tf, ok := netflow.AsTCP(f)
 	if !ok {
@@ -209,12 +210,13 @@ func (d *direction) watch() {
 // aLongTimeAgo is a deadline that has passed.
 var aLongTimeAgo = time.Unix(1, 0)
 
-// maxWrappers bounds how many wrappers interruptible looks through.
-const maxWrappers = 16
-
-// interruptible reports whether c is a socket of the standard library, or a wrapper that passes its reads, deadlines and copies on to one: a read deadline interrupts the read of such a socket and leaves it as it was, the next read goes on where the last one stopped. A conn of another kind may be left broken, crypto/tls leaves its conn so, or have no deadlines at all.
+// interruptible reports whether c is a socket of the standard library, or a
+// wrapper that passes its reads, deadlines and copies on to one: a read
+// deadline interrupts the read of such a socket and leaves it as it was, the
+// next read goes on where the last one stopped. A conn of another kind may be
+// left broken, crypto/tls leaves its conn so, or have no deadlines at all.
 func interruptible(c net.Conn) bool {
-	for range maxWrappers {
+	for range connwrap.MaxWrappers {
 		switch conn := c.(type) {
 		case *net.TCPConn, *net.UnixConn:
 			return true
