@@ -63,9 +63,9 @@ type Handler struct {
 	QueueSize int
 
 	// MaxTargets is how many targets a session relayed through DialContext
-	// may hold at once; a datagram to one more drops the target whose last
-	// datagram, either way, is the oldest. If zero, it is 256; if negative,
-	// there is no limit.
+	// may hold at once; a datagram to one more drops a target whose last
+	// datagram, either way, is among the oldest, as capture.Sessions ends a
+	// session. If zero, it is 256; if negative, there is no limit.
 	MaxTargets int
 }
 
@@ -88,7 +88,7 @@ type Handler struct {
 // through a proxy tells with a [netflow.ICMPError]; a UDP socket of package net
 // is told of neither a refused datagram nor a network that cannot be reached on
 // Windows, and tells the relay nothing there. A session holds at most
-// MaxTargets such targets, dropping the idlest for one more, and drops a target
+// MaxTargets such targets, dropping one of the idlest for one more, and drops a target
 // idle for IdleTimeout: the conn of a dropped target is closed, a dial of it
 // still under way has its ctx ended, and its next datagram dials again.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
@@ -185,7 +185,7 @@ const relayMaxTargets = 256
 // relaySession sends each datagram of conn, a UDP session's, to the remote dial opened for its target on the target's first datagram, and each remote's replies back from its target, until conn fails, ctx ends or idleFor passes without a datagram either way; it then closes conn and every remote.
 // Each target dials and sends on its own goroutine, so a slow one delays no other; a remote failing to dial, send or receive is dropped alone, and its target's next datagram dials again.
 // A target holds queueLen datagrams while it dials or sends; more are dropped.
-// A target is dropped as well once idleFor passes without a datagram either way to it, and, when the session holds maxTargets and a datagram arrives for one more, if its last datagram is the oldest; a negative maxTargets is no limit.
+// A target is dropped as well once idleFor passes without a datagram either way to it, and, when the session holds maxTargets and a datagram arrives for one more, if its last datagram is among the oldest; a negative maxTargets is no limit.
 // dial's ctx ends once its target is dropped.
 func relaySession(ctx context.Context, conn netflow.UDPConn, idleFor time.Duration, queueLen, maxTargets int, dial func(ctx context.Context, target string) (net.Conn, error)) {
 	s := &sessionRelay{ctx: ctx, conn: conn, dial: dial, idleFor: idleFor, queueLen: queueLen, maxTargets: maxTargets, targets: make(map[netip.AddrPort]*sessionTarget)}
@@ -289,7 +289,7 @@ func (s *sessionRelay) relayQueries() {
 }
 
 // target returns the session's target at addr, starting it if new; nil once the session ended.
-// A new target beyond maxTargets first drops the one whose last datagram is the oldest.
+// A new target beyond maxTargets first drops one whose last datagram is among the oldest.
 func (s *sessionRelay) target(addr netip.AddrPort) *sessionTarget {
 	s.mu.Lock()
 	defer s.mu.Unlock()
