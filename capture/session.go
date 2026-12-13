@@ -128,8 +128,9 @@ func (s *Session) SetWriteDeadline(time.Time) error { return nil }
 // the capture's own. Its zero value holds no limit and is ready to use.
 type Sessions[K comparable, V any] struct {
 	// Max is how many sessions may be live at once; starting one more ends
-	// the session whose last datagram, either way, is the oldest. Max not
-	// positive is no limit.
+	// one whose last datagram, either way, is among the oldest: the oldest
+	// of a sample of them, which costs the same however many are live. Max
+	// not positive is no limit.
 	Max int
 	// QueueLen is how many datagrams a session holds for its handler; not
 	// positive is DefaultQueueLen.
