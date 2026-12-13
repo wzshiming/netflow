@@ -28,9 +28,10 @@ var (
 
 // served is what the inner handler was served.
 type served struct {
-	domain string
-	flow   netflow.Flow
-	conn   net.Conn
+	domain   string
+	protocol Protocol
+	flow     netflow.Flow
+	conn     net.Conn
 }
 
 // testServe serves h, whose Handler is set to one that sends what it is served on the returned channel and then calls then, a tcp flow over a pipe, and returns the client's end of the pipe.
@@ -38,7 +39,7 @@ func testServe(t *testing.T, h *Handler, then func(s served)) (net.Conn, <-chan 
 	t.Helper()
 	got := make(chan served, 1)
 	h.Handler = netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
-		s := served{domain: netflow.Domain(ctx), flow: f}
+		s := served{domain: netflow.Domain(ctx), protocol: ProtocolOf(ctx), flow: f}
 		conn, err := netflow.Accept(f)
 		if err != nil {
 			t.Errorf("Accept of the sniffed flow: %v", err)
@@ -98,8 +99,8 @@ func TestHandlerFindsTheServerNameAndReplaysTheHandshake(t *testing.T) {
 		}
 	}()
 	s := receive(t, got)
-	if s.domain != "www.example.com" {
-		t.Errorf("domain %q, want www.example.com", s.domain)
+	if s.domain != "www.example.com" || s.protocol != TLS {
+		t.Errorf("domain %q, protocol %q; want www.example.com, %q", s.domain, s.protocol, TLS)
 	}
 	if s.flow.Network() != "tcp" || s.flow.Target() != testTarget || s.flow.Client() != testClient {
 		t.Errorf("served flow %s %v from %v, want that of the flow taken", s.flow.Network(), s.flow.Target(), s.flow.Client())
@@ -300,4 +301,33 @@ func TestHandlerRelaysOverTCP(t *testing.T) {
 	if domain != "relay.example" {
 		t.Errorf("dialled for domain %q, want relay.example", domain)
 	}
+}
+
+func TestHandlerTellsTheProtocol(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		first []byte
+		want  Protocol
+	}{
+		{"http", []byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"), HTTP},
+		{"http2", []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), HTTP2},
+		{"ssh", []byte("SSH-2.0-OpenSSH_9.6\r\n"), SSH},
+		{"socks4", []byte{4, 1, 0, 80, 93, 184, 216, 34, 0}, SOCKS4},
+		{"socks5", []byte{5, 1, 0}, SOCKS5},
+		{"other", []byte("hello\n"), Unknown},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client, got, _ := testServe(t, &Handler{Timeout: 50 * time.Millisecond}, func(s served) { s.conn.Close() })
+			go client.Write(tt.first)
+			if s := receive(t, got); s.protocol != tt.want {
+				t.Errorf("protocol %q, want %q", s.protocol, tt.want)
+			}
+		})
+	}
+	t.Run("nothing sent", func(t *testing.T) {
+		_, got, _ := testServe(t, &Handler{Timeout: 10 * time.Millisecond}, func(s served) { s.conn.Close() })
+		if s := receive(t, got); s.protocol != Unknown {
+			t.Errorf("protocol %q, want %q", s.protocol, Unknown)
+		}
+	})
 }

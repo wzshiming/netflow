@@ -53,7 +53,7 @@ func (c readerConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 // testSniffTCP returns the domain sniffTCP finds in what r reads, and fails t unless the conn it returns reads all of it.
 func testSniffTCP(t *testing.T, b []byte, r io.Reader) string {
 	t.Helper()
-	domain, conn := sniffTCP(readerConn{r: r})
+	_, domain, conn := sniffTCP(readerConn{r: r})
 	if replayed, err := io.ReadAll(conn); err != nil || !bytes.Equal(replayed, b) {
 		t.Errorf("the conn read back %d of the %d bytes, %v", len(replayed), len(b), err)
 	}

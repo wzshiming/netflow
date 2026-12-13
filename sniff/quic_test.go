@@ -126,6 +126,9 @@ func TestHandlerFindsTheQUICServerName(t *testing.T) {
 		},
 	}
 	h := &Handler{Timeout: testWait, Handler: netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
+		if p := ProtocolOf(ctx); p != QUIC {
+			t.Errorf("protocol %q, want %q", p, QUIC)
+		}
 		domains <- netflow.Domain(ctx)
 		server.ServeFlow(ctx, f)
 	})}
@@ -186,8 +189,8 @@ func TestHandlerServesOtherUDPAtOnce(t *testing.T) {
 			}
 			read = append(read, string(b[:n])+" "+addr.String())
 		}
-		if netflow.Domain(ctx) != "" {
-			t.Errorf("domain %q, want none", netflow.Domain(ctx))
+		if netflow.Domain(ctx) != "" || ProtocolOf(ctx) != Unknown {
+			t.Errorf("domain %q, protocol %q; want none, %q", netflow.Domain(ctx), ProtocolOf(ctx), Unknown)
 		}
 		got <- read
 	})}
