@@ -561,3 +561,36 @@ func TestAccepted(t *testing.T) {
 		t.Fatalf("AcceptTCP after Drop = %v, want ErrRejected", err)
 	}
 }
+
+func TestSessionWaitRead(t *testing.T) {
+	s := NewSession(4)
+	waited := make(chan error, 1)
+	go func() { waited <- s.WaitRead() }()
+	select {
+	case err := <-waited:
+		t.Fatalf("WaitRead = %v with nothing queued", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	s.Deliver(Datagram{Payload: []byte("a")})
+	if err := <-waited; err != nil {
+		t.Fatalf("WaitRead once a datagram was queued = %v", err)
+	}
+	// The datagram is left for Next.
+	if err := s.WaitRead(); err != nil {
+		t.Fatalf("WaitRead with a datagram queued = %v", err)
+	}
+	if d, err := s.Next(); err != nil || string(d.Payload) != "a" {
+		t.Fatalf("Next = %q, %v; want a", d.Payload, err)
+	}
+	s.SetReadDeadline(time.Now().Add(10 * time.Millisecond))
+	if err := s.WaitRead(); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("WaitRead past the deadline = %v, want os.ErrDeadlineExceeded", err)
+	}
+	s.SetReadDeadline(time.Time{})
+	go func() { waited <- s.WaitRead() }()
+	time.Sleep(10 * time.Millisecond)
+	s.Close()
+	if err := <-waited; !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("WaitRead once closed = %v, want net.ErrClosed", err)
+	}
+}

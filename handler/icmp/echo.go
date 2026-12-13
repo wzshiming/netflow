@@ -43,10 +43,13 @@ func (h Echo) ServeFlow(ctx context.Context, f netflow.Flow) {
 	defer stop()
 	reply := replyType(f.Target().Addr())
 	idle := positive.Or(h.IdleTimeout, defaultIdle)
-	message := datagram.Get()
-	defer datagram.Put(message)
+	lender := datagram.LendFor(conn)
+	defer lender.Close()
 	for {
+		// The message read last is answered: its buffer goes back before the wait for the next.
+		lender.Done()
 		conn.SetReadDeadline(time.Now().Add(idle))
+		message := lender.Get()
 		n, err := conn.Read(message[:])
 		if err != nil {
 			return

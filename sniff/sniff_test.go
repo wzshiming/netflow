@@ -5,18 +5,22 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/capture"
 	"github.com/wzshiming/netflow/flowtest"
 	"github.com/wzshiming/netflow/handler/tcp"
+	"github.com/wzshiming/netflow/internal/datagram"
 )
 
 const testWait = 10 * time.Second
@@ -299,5 +303,23 @@ func TestHandlerRelaysOverTCP(t *testing.T) {
 	<-done
 	if domain != "relay.example" {
 		t.Errorf("dialled for domain %q, want relay.example", domain)
+	}
+}
+
+func TestReplayWaitsForTheSessionOnceItsDatagramsAreRead(t *testing.T) {
+	s := capture.NewSession(4)
+	target := netip.MustParseAddrPort("192.0.2.1:443")
+	pc := &capture.PacketConn{Session: s, Target: target}
+	c := &replayPacketConn{UDPConn: pc, queued: []recorded{{[]byte("a"), net.UDPAddrFromAddrPort(target)}}, wait: datagram.Waiter(pc)}
+	if err := c.WaitRead(); err != nil {
+		t.Fatalf("WaitRead with a datagram to replay = %v", err)
+	}
+	c.ReadFrom(make([]byte, 8))
+	s.SetReadDeadline(time.Now().Add(10 * time.Millisecond))
+	if err := c.WaitRead(); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("WaitRead of an idle session past its deadline = %v, want os.ErrDeadlineExceeded", err)
+	}
+	if err := (&replayPacketConn{UDPConn: pc}).WaitRead(); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("WaitRead of a session that cannot wait = %v, want errors.ErrUnsupported", err)
 	}
 }

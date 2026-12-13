@@ -159,14 +159,17 @@ func (h *Handler) serveCone(ctx context.Context, conn net.Conn, client netip.Add
 
 // relayPackets writes every datagram read from src to dst, addressed as src reported it, until src fails or dst is closed; a datagram dst refuses is dropped.
 func relayPackets(src, dst net.PacketConn, touch func()) {
-	buf := datagram.Get()
-	defer datagram.Put(buf)
+	lender := datagram.LendFor(src)
+	defer lender.Close()
 	for {
+		buf := lender.Get()
 		n, addr, err := src.ReadFrom(buf[:])
 		if err != nil {
 			return
 		}
-		if _, err := dst.WriteTo(buf[:n], addr); err != nil {
+		_, err = dst.WriteTo(buf[:n], addr)
+		lender.Done()
+		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
@@ -264,15 +267,17 @@ type sessionTarget struct {
 }
 
 func (s *sessionRelay) relayQueries() {
-	buf := datagram.Get()
-	defer datagram.Put(buf)
+	lender := datagram.LendFor(s.conn)
+	defer lender.Close()
 	for {
+		buf := lender.Get()
 		n, addr, err := s.conn.ReadFrom(buf[:])
 		if err != nil {
 			return
 		}
 		udpAddr, ok := addr.(*net.UDPAddr)
 		if !ok {
+			lender.Done()
 			continue
 		}
 		tg := s.target(udpAddr.AddrPort())
@@ -280,6 +285,7 @@ func (s *sessionRelay) relayQueries() {
 			return
 		}
 		datagram := queue(buf[:n])
+		lender.Done()
 		select {
 		case tg.queue <- datagram:
 		default:
@@ -358,15 +364,18 @@ func (s *sessionRelay) attach(tg *sessionTarget, remote net.Conn) bool {
 func (s *sessionRelay) relayReplies(addr netip.AddrPort, tg *sessionTarget, remote net.Conn) {
 	defer s.drop(addr, tg)
 	src := net.UDPAddrFromAddrPort(addr)
-	buf := datagram.Get()
-	defer datagram.Put(buf)
+	lender := datagram.LendFor(remote)
+	defer lender.Close()
 	for {
+		buf := lender.Get()
 		n, err := remote.Read(buf[:])
 		if err != nil {
 			s.failed(addr, err)
 			return
 		}
-		if _, err := s.conn.WriteTo(buf[:n], src); err != nil {
+		_, err = s.conn.WriteTo(buf[:n], src)
+		lender.Done()
+		if err != nil {
 			return
 		}
 		s.touched(tg)

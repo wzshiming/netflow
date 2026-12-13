@@ -58,6 +58,7 @@ import (
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/capture"
 	"github.com/wzshiming/netflow/internal/connwrap"
+	"github.com/wzshiming/netflow/internal/datagram"
 	"github.com/wzshiming/netflow/internal/positive"
 )
 
@@ -292,15 +293,15 @@ func (h *Handler) sniffQUIC(conn netflow.UDPConn, target netip.AddrPort) (string
 			domain = h.quicIDs().Lookup(target, first)
 		}
 	}
-	replayed := &replayPacketConn{UDPConn: conn, queued: rec.datagrams}
+	replayed := &replayPacketConn{UDPConn: conn, queued: rec.datagrams, wait: datagram.Waiter(conn)}
 	if domain == "" {
 		return "", replayed
 	}
 	return domain, &learningConn{replayPacketConn: replayed, ids: h.quicIDs(), domain: domain, target: target}
 }
 
-// datagram is a datagram of a session and the target its client sent it to.
-type datagram struct {
+// recorded is a datagram of a session and the target its client sent it to.
+type recorded struct {
 	payload []byte
 	addr    net.Addr
 }
@@ -309,7 +310,7 @@ type datagram struct {
 type datagramRecorder struct {
 	pc        net.PacketConn
 	target    netip.AddrPort
-	datagrams []datagram
+	datagrams []recorded
 }
 
 func (rec *datagramRecorder) Read(p []byte) (int, error) {
@@ -318,7 +319,7 @@ func (rec *datagramRecorder) Read(p []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		rec.datagrams = append(rec.datagrams, datagram{slices.Clone(p[:n]), addr})
+		rec.datagrams = append(rec.datagrams, recorded{slices.Clone(p[:n]), addr})
 		if udp, ok := addr.(*net.UDPAddr); ok && udp.AddrPort() == rec.target {
 			return n, nil
 		}
@@ -339,11 +340,30 @@ func (rec *datagramRecorder) first() []byte {
 type replayPacketConn struct {
 	netflow.UDPConn
 
+	// wait waits for a datagram of the session, nil if it cannot.
+	wait func() error
+
 	mu     sync.Mutex
-	queued []datagram
+	queued []recorded
 }
 
 var _ netflow.UDPConn = (*replayPacketConn)(nil)
+
+// WaitRead returns at once while datagrams are queued, and else waits for one
+// of the session, see [capture.Session.WaitRead]; it returns
+// [errors.ErrUnsupported] if the session cannot wait.
+func (c *replayPacketConn) WaitRead() error {
+	if c.wait == nil {
+		return errors.ErrUnsupported
+	}
+	c.mu.Lock()
+	queued := len(c.queued) > 0
+	c.mu.Unlock()
+	if queued {
+		return nil
+	}
+	return c.wait()
+}
 
 // ReadFrom returns the next datagram queued, else the next of the session.
 func (c *replayPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {

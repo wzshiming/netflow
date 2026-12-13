@@ -47,6 +47,9 @@ type udpConn struct {
 func (c udpConn) ReadFrom(b []byte) (int, net.Addr, error)     { return c.pc.ReadFrom(b) }
 func (c udpConn) WriteTo(b []byte, addr net.Addr) (int, error) { return c.pc.WriteTo(b, addr) }
 
+// RelayConn is the conn the reads of c are passed on to, see [connwrap.Conn.RelayConn].
+func (c udpConn) RelayConn() net.Conn { return c.Conn }
+
 func (udpConn) WriteICMPTo(netflow.ICMPError, netip.AddrPort) error {
 	return errors.ErrUnsupported
 }
@@ -64,6 +67,9 @@ func ICMP(c net.Conn) netflow.ICMPConn {
 type icmpConn struct {
 	net.Conn
 }
+
+// RelayConn is the conn the reads of c are passed on to, see [connwrap.Conn.RelayConn].
+func (c icmpConn) RelayConn() net.Conn { return c.Conn }
 
 func (icmpConn) WriteICMP(netflow.ICMPError) error { return errors.ErrUnsupported }
 

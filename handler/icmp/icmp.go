@@ -196,13 +196,16 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	replies.Go(func() {
 		defer end()
 		reply := replyType(target)
-		message := datagram.Get()
-		defer datagram.Put(message)
+		lender := datagram.LendFor(sock.PacketConn)
+		defer lender.Close()
 		sendError := func(e netflow.ICMPError) {
 			touch()
 			conn.WriteICMP(e)
 		}
 		for {
+			// The message read last is handled: its buffer goes back before the wait for the next.
+			lender.Done()
+			message := lender.Get()
 			n, from, err := sock.ReadFrom(message[:])
 			if err != nil {
 				// The kernel reports an error it queued, once, as the error of a read.
@@ -236,9 +239,12 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	})
 
 	to := sock.addr(target)
-	message := datagram.Get()
-	defer datagram.Put(message)
+	lender := datagram.LendFor(conn)
+	defer lender.Close()
 	for {
+		// The message read last is sent on: its buffer goes back before the wait for the next.
+		lender.Done()
+		message := lender.Get()
 		n, err := conn.Read(message[:])
 		if err != nil {
 			return

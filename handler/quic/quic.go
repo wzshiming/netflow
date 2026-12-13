@@ -193,22 +193,26 @@ func (m *member) touched() {
 
 // read hands each datagram of the session to the server of the target it was sent to, until the conn of the session fails or the session ends.
 func (s *session) read() {
-	buf := datagram.Get()
-	defer datagram.Put(buf)
+	lender := datagram.LendFor(s.conn)
+	defer lender.Close()
 	for {
+		buf := lender.Get()
 		n, addr, err := s.conn.ReadFrom(buf[:])
 		if err != nil {
 			return
 		}
 		udpAddr, ok := addr.(*net.UDPAddr)
 		if !ok {
+			lender.Done()
 			continue
 		}
 		m, ended := s.join(addrport.Unmap(udpAddr.AddrPort()))
 		if ended {
 			return
 		}
-		if m != nil && m.tg.deliver(buf[:n], s.clientAddr) {
+		delivered := m != nil && m.tg.deliver(buf[:n], s.clientAddr)
+		lender.Done()
+		if delivered {
 			m.touched()
 		}
 	}
