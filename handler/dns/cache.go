@@ -178,7 +178,7 @@ func (c *cache) clock() time.Time {
 	return c.now().Round(0)
 }
 
-// put keeps reply, which upstream sent to a DNS query of key k, to answer such queries for life; in a full cache it takes the place of the entry that expires first, and a reply that get could not write anew, for it does not unpack or may hold compressed names in data that is copied unread, is not kept.
+// put keeps reply, which upstream sent to a DNS query of key k, to answer such queries for life; in a full cache it takes the place of an entry among those that expire first, and a reply that get could not write anew, for it does not unpack or may hold compressed names in data that is copied unread, is not kept.
 func (c *cache) put(upstream string, k key, reply []byte, life time.Duration) {
 	limit := c.limit()
 	var m dnsmessage.Message
@@ -198,7 +198,7 @@ func (c *cache) put(upstream string, k key, reply []byte, life time.Duration) {
 	defer c.mu.Unlock()
 	at := origin{upstream, k}
 	if _, held := c.entries[at]; !held && len(c.entries) >= limit {
-		// The entry that expires first is an expired one whenever c holds any.
+		// The entry that expires first of a sample, an expired one whenever the sample holds any.
 		evict.Least(c.entries, func(a, b entry) bool { return a.expires.Before(b.expires) })
 	}
 	if c.entries == nil {

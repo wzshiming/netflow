@@ -29,7 +29,9 @@ type Datagram struct {
 // for the handler, the read deadline, and the end. A conn embeds it for its
 // Close and deadlines, and reads with Next.
 type Session struct {
-	queue        chan Datagram
+	queue chan Datagram
+	// queued is signalled once a datagram is queued, for WaitRead.
+	queued       chan struct{}
 	readDeadline deadline.Deadline
 	closed       chan struct{}
 	closeOnce    sync.Once
@@ -48,6 +50,7 @@ func NewSession(queueLen int) *Session {
 func newSession(queueLen int, clock *atomic.Uint64, onClose func()) *Session {
 	return &Session{
 		queue:   make(chan Datagram, positive.Or(queueLen, DefaultQueueLen)),
+		queued:  make(chan struct{}, 1),
 		closed:  make(chan struct{}),
 		onClose: onClose,
 		clock:   clock,
@@ -64,7 +67,38 @@ func (s *Session) Deliver(d Datagram) {
 	s.Touch()
 	select {
 	case s.queue <- d:
+		select {
+		case s.queued <- struct{}{}:
+		default:
+		}
 	default:
+	}
+}
+
+// WaitRead waits until Next would not block: a datagram is queued, the
+// session is closed or the read deadline passed. A reader that waits so takes
+// a buffer to read into only once there is a datagram, rather than hold one
+// while the session idles. Its error is the one Next then returns, or nil.
+//
+// A conn that embeds a Session, as a [PacketConn] does, has it as well, and a
+// handler of package netflow that relays datagrams waits with it.
+func (s *Session) WaitRead() error {
+	for {
+		select {
+		case <-s.closed:
+			return net.ErrClosed
+		default:
+		}
+		if len(s.queue) > 0 {
+			return nil
+		}
+		select {
+		case <-s.queued:
+		case <-s.closed:
+			return net.ErrClosed
+		case <-s.readDeadline.Wait():
+			return os.ErrDeadlineExceeded
+		}
 	}
 }
 
@@ -128,8 +162,9 @@ func (s *Session) SetWriteDeadline(time.Time) error { return nil }
 // the capture's own. Its zero value holds no limit and is ready to use.
 type Sessions[K comparable, V any] struct {
 	// Max is how many sessions may be live at once; starting one more ends
-	// the session whose last datagram, either way, is the oldest. Max not
-	// positive is no limit.
+	// one whose last datagram, either way, is among the oldest: the oldest
+	// of a sample of them, which costs the same however many are live. Max
+	// not positive is no limit.
 	Max int
 	// QueueLen is how many datagrams a session holds for its handler; not
 	// positive is DefaultQueueLen.
