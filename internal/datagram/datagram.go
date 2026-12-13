@@ -1,4 +1,4 @@
-// Package datagram lends the buffers a session reads its datagrams into, each holding any datagram, so that a session takes those of one that ended in place of allocating its own.
+// Package datagram lends the buffers a session reads its datagrams into, each holding any datagram: a [Lender] takes one only once a datagram is there to read, and a session takes those of one that ended in place of allocating its own.
 package datagram
 
 import "sync"
