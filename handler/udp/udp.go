@@ -22,7 +22,6 @@ import (
 	"github.com/wzshiming/netflow/internal/connwrap"
 	"github.com/wzshiming/netflow/internal/datagram"
 	"github.com/wzshiming/netflow/internal/evict"
-	"github.com/wzshiming/netflow/internal/flowconn"
 	"github.com/wzshiming/netflow/internal/idle"
 	"github.com/wzshiming/netflow/internal/positive"
 )
@@ -82,18 +81,19 @@ type Handler struct {
 // Without ListenPacket, each target the session sends to gets its own dialled
 // conn, its datagrams relayed one for one and the replies sent back from that
 // target. A failed dial or conn drops the datagrams of that target until the
-// next one dials again, and one that failed as the target refused a datagram,
-// or as it or its network cannot be reached, has the client told so with an
-// ICMP error, the Unreachable of [netflow.UDPConn], as it would be without the
-// relay; a UDP socket of package net is told of neither a refused datagram nor
+// next one dials again, and one that failed with an ICMP error, as
+// [netflow.ICMPErrorOf] finds it, has the client told so with the WriteICMPTo
+// of [netflow.UDPConn], as it would be without the relay: as the target refused
+// a datagram, or as it or its network cannot be reached, or as a DialContext
+// through a proxy tells with a [netflow.ICMPError]; a UDP socket of package net is told of neither a refused datagram nor
 // a network that cannot be reached on Windows, and tells the relay nothing
 // there. A session holds at most MaxTargets such targets, dropping the idlest
 // for one more, and drops a target idle for IdleTimeout: the conn of a dropped
 // target is closed, a dial of it still under way has its ctx ended, and its
 // next datagram dials again.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
-	uf, ok := f.(netflow.UDPFlow)
-	if f.Network() != "udp" || !ok {
+	uf, ok := netflow.AsUDP(f)
+	if !ok {
 		f.Reject()
 		return
 	}
@@ -382,8 +382,8 @@ func (s *sessionRelay) touched(tg *sessionTarget) {
 
 // failed tells the client, with an ICMP error, that its datagrams to addr met one, as err of the conn of addr tells.
 func (s *sessionRelay) failed(addr netip.AddrPort, err error) {
-	if code, ok := flowconn.CodeOf(err); ok {
-		s.conn.Unreachable(addr, code)
+	if e, ok := netflow.ICMPErrorOf(err); ok {
+		s.conn.WriteICMPTo(e, addr)
 	}
 }
 

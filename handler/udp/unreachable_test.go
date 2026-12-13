@@ -16,11 +16,11 @@ import (
 )
 
 // waitUnreached waits for the session of env to have been sent the errors want.
-func (env *testEnv) waitUnreached(t *testing.T, want []flowtest.Unreached) {
+func (env *testEnv) waitUnreached(t *testing.T, want []flowtest.SentICMP) {
 	t.Helper()
 	deadline := time.Now().Add(testWait)
 	for {
-		got := env.session.Unreached()
+		got := env.session.ICMPErrors()
 		if slices.Equal(got, want) {
 			return
 		}
@@ -54,7 +54,7 @@ func TestATargetThatRefusesADatagramHasTheClientToldSo(t *testing.T) {
 	}}
 	env := testServe(t, h, testClient, udpFamilies[0].first)
 	env.send("anyone there?")
-	env.waitUnreached(t, []flowtest.Unreached{{Target: env.target, Code: netflow.PortUnreachable}})
+	env.waitUnreached(t, []flowtest.SentICMP{{Target: env.target, Err: netflow.Unreachable(netflow.PortUnreachable)}})
 }
 
 // refusedConn is a dialled conn whose reads fail as a refused datagram fails that of a socket.
@@ -74,7 +74,7 @@ func TestAConnThatTellsOfARefusedDatagramHasTheClientToldSo(t *testing.T) {
 	}}
 	env := testServe(t, h, testClient, udpFamilies[0].first)
 	env.send("anyone there?")
-	env.waitUnreached(t, []flowtest.Unreached{{Target: env.target, Code: netflow.PortUnreachable}})
+	env.waitUnreached(t, []flowtest.SentICMP{{Target: env.target, Err: netflow.Unreachable(netflow.PortUnreachable)}})
 }
 
 func TestADialThatCannotReachTheTargetHasTheClientToldSo(t *testing.T) {
@@ -91,7 +91,7 @@ func TestADialThatCannotReachTheTargetHasTheClientToldSo(t *testing.T) {
 			}}
 			env := testServe(t, h, testClient, udpFamilies[0].first)
 			env.send("anyone there?")
-			env.waitUnreached(t, []flowtest.Unreached{{Target: env.target, Code: tt.code}})
+			env.waitUnreached(t, []flowtest.SentICMP{{Target: env.target, Err: netflow.Unreachable(tt.code)}})
 		})
 	}
 }
@@ -107,7 +107,7 @@ func TestAnotherFailedDialTellsTheClientNothing(t *testing.T) {
 	<-dialled
 	env.cancel()
 	<-env.done
-	if got := env.session.Unreached(); len(got) != 0 {
+	if got := env.session.ICMPErrors(); len(got) != 0 {
 		t.Fatalf("the client was sent the ICMP errors %v, want none", got)
 	}
 }

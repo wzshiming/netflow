@@ -21,13 +21,11 @@ type testFlow struct {
 	rejected bool
 }
 
-func (f *testFlow) Network() string             { return f.network }
-func (f *testFlow) Target() netip.AddrPort      { return f.target }
-func (f *testFlow) Client() netip.AddrPort      { return netip.MustParseAddrPort("10.0.0.2:40000") }
-func (f *testFlow) Accept() (net.Conn, error)   { return nil, errors.New("testFlow has no conn") }
-func (f *testFlow) Reject()                     { f.rejected = true }
-func (f *testFlow) Drop()                       { f.rejected = true }
-func (f *testFlow) Unreachable(UnreachableCode) { f.rejected = true }
+func (f *testFlow) Network() string           { return f.network }
+func (f *testFlow) Target() netip.AddrPort    { return f.target }
+func (f *testFlow) Client() netip.AddrPort    { return netip.MustParseAddrPort("10.0.0.2:40000") }
+func (f *testFlow) Accept() (net.Conn, error) { return nil, errors.New("testFlow has no conn") }
+func (f *testFlow) Reject()                   { f.rejected = true }
 
 func testFlowTo(network, target string) *testFlow {
 	return &testFlow{network: network, target: netip.MustParseAddrPort(target)}

@@ -1,4 +1,4 @@
-package flowconn
+package netflow
 
 import "syscall"
 

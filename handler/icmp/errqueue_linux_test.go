@@ -1,28 +1,41 @@
 package icmp
 
 import (
+	"encoding/binary"
+	"syscall"
 	"testing"
 
 	"github.com/wzshiming/netflow"
 )
 
-func TestExtendedErrCodeTellsTheDestinationUnreachableErrors(t *testing.T) {
+// extendedErrData returns the struct sock_extended_err of errno, origin, type, code and info.
+func extendedErrData(errno syscall.Errno, origin, typ, code uint8, info uint32) []byte {
+	data := make([]byte, 16)
+	binary.NativeEndian.PutUint32(data, uint32(errno))
+	data[4], data[5], data[6] = origin, typ, code
+	binary.NativeEndian.PutUint32(data[8:], info)
+	return data
+}
+
+func TestExtendedErrTellsTheICMPErrors(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		data []byte
-		code netflow.UnreachableCode
+		e    netflow.ICMPError
 		ok   bool
 	}{
-		{"icmp host", []byte{113, 0, 0, 0, soEEOriginICMP, unreachable4, 1, 0}, netflow.HostUnreachable, true},
-		{"icmpv6 port", []byte{111, 0, 0, 0, soEEOriginICMP6, unreachable6, 4, 0}, netflow.PortUnreachable, true},
-		{"icmp time exceeded", []byte{113, 0, 0, 0, soEEOriginICMP, 11, 0, 0}, 0, false},
-		{"icmpv6 code of icmp", []byte{111, 0, 0, 0, soEEOriginICMP6, unreachable4, 1, 0}, 0, false},
-		{"a local error", []byte{90, 0, 0, 0, 1, 0, 0, 0}, 0, false},
-		{"fragmentation needed", []byte{90, 0, 0, 0, soEEOriginICMP, unreachable4, 4, 0}, 0, false},
-		{"too short", []byte{113, 0, 0, 0, soEEOriginICMP, unreachable4}, 0, false},
+		{"icmp host", extendedErrData(syscall.EHOSTUNREACH, soEEOriginICMP, 3, 1, 0), netflow.Unreachable(netflow.HostUnreachable), true},
+		{"icmpv6 port", extendedErrData(syscall.ECONNREFUSED, soEEOriginICMP6, 1, 4, 0), netflow.Unreachable(netflow.PortUnreachable), true},
+		{"icmp fragmentation needed", extendedErrData(syscall.EMSGSIZE, soEEOriginICMP, 3, 4, 1400), netflow.PacketTooBig(1400), true},
+		{"icmpv6 packet too big", extendedErrData(syscall.EMSGSIZE, soEEOriginICMP6, 2, 0, 1400), netflow.PacketTooBig(1400), true},
+		{"icmp time exceeded", extendedErrData(syscall.EHOSTUNREACH, soEEOriginICMP, 11, 0, 0), netflow.TimeExceeded(), true},
+		{"a local packet too big", extendedErrData(syscall.EMSGSIZE, soEEOriginLocal, 0, 0, 1280), netflow.PacketTooBig(1280), true},
+		{"another local error", extendedErrData(syscall.ENOBUFS, soEEOriginLocal, 0, 0, 0), netflow.ICMPError{}, false},
+		{"icmp parameter problem", extendedErrData(syscall.EPROTO, soEEOriginICMP, 12, 0, 0), netflow.ICMPError{}, false},
+		{"too short", extendedErrData(syscall.EHOSTUNREACH, soEEOriginICMP, 3, 1, 0)[:8], netflow.ICMPError{}, false},
 	} {
-		if code, ok := extendedErrCode(tt.data); code != tt.code || ok != tt.ok {
-			t.Errorf("extendedErrCode(%s) = %v, %v; want %v, %v", tt.name, code, ok, tt.code, tt.ok)
+		if e, ok := extendedErr(tt.data); e != tt.e || ok != tt.ok {
+			t.Errorf("extendedErr(%s) = %v, %v; want %v, %v", tt.name, e, ok, tt.e, tt.ok)
 		}
 	}
 }

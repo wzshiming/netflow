@@ -80,22 +80,22 @@ type testEnv struct {
 	flow   *flowtest.Flow
 	client net.Conn
 	socket *fakeSocket
-	// unreached receives the code of each Unreachable of the conn of the flow.
-	unreached chan netflow.UnreachableCode
+	// icmpErrors receives the error of each WriteICMP of the conn of the flow.
+	icmpErrors chan netflow.ICMPError
 	// opened receives the family of each socket the handler opened.
 	opened chan bool
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
-// unreachableConn is the conn of a session that records its Unreachable calls.
-type unreachableConn struct {
+// icmpErrorConn is the conn of a session that records its WriteICMP calls.
+type icmpErrorConn struct {
 	net.Conn
-	unreached chan<- netflow.UnreachableCode
+	icmpErrors chan<- netflow.ICMPError
 }
 
-func (c unreachableConn) Unreachable(code netflow.UnreachableCode) error {
-	c.unreached <- code
+func (c icmpErrorConn) WriteICMP(e netflow.ICMPError) error {
+	c.icmpErrors <- e
 	return nil
 }
 
@@ -113,14 +113,14 @@ func testServeSocket(t *testing.T, h *Handler, network string, client, target ne
 	ctx, cancel := context.WithCancel(context.Background())
 	served, ours := net.Pipe()
 	env := &testEnv{
-		client:    ours,
-		socket:    &fakeSocket{sent: make(chan packet, 64), received: make(chan packet, 64), failures: make(chan error, 64), closed: make(chan struct{})},
-		opened:    make(chan bool, 1),
-		unreached: make(chan netflow.UnreachableCode, 64),
-		cancel:    cancel,
-		done:      make(chan struct{}),
+		client:     ours,
+		socket:     &fakeSocket{sent: make(chan packet, 64), received: make(chan packet, 64), failures: make(chan error, 64), closed: make(chan struct{})},
+		opened:     make(chan bool, 1),
+		icmpErrors: make(chan netflow.ICMPError, 64),
+		cancel:     cancel,
+		done:       make(chan struct{}),
 	}
-	env.flow = flowtest.NewFlow(network, netip.AddrPortFrom(target, 0), netip.AddrPortFrom(client, 0x1234), unreachableConn{served, env.unreached})
+	env.flow = flowtest.NewFlow(network, netip.AddrPortFrom(target, 0), netip.AddrPortFrom(client, 0x1234), icmpErrorConn{served, env.icmpErrors})
 	h.open = func(_ context.Context, ipv6 bool) (*socket, error) {
 		env.opened <- ipv6
 		return newSocket(env.socket), nil

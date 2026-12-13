@@ -121,8 +121,8 @@ type Handler struct {
 // sends to, with every connection of theirs, telling the clients so, and
 // returns once their calls of ServeConn returned, then closes the session.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
-	udp, ok := f.(netflow.UDPFlow)
-	if f.Network() != "udp" || !ok || h.TLSConfig == nil || h.ServeConn == nil {
+	udp, ok := netflow.AsUDP(f)
+	if !ok || h.TLSConfig == nil || h.ServeConn == nil {
 		f.Reject()
 		return
 	}

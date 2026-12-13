@@ -7,13 +7,14 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/flowtest"
-	"github.com/wzshiming/netflow/internal/flowconn"
 )
 
 // testWait bounds every wait.
@@ -266,6 +267,30 @@ func TestDialFailureRejectsFlow(t *testing.T) {
 	}
 }
 
+// A failed dial refuses the client as the target or the path to it refused the dial.
+func TestDialFailureRefusesTheFlowAsTheTargetDid(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		err     error
+		dropped bool
+		e       netflow.ICMPError
+	}{
+		{"refused", &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, false, netflow.ICMPError{}},
+		{"host unreachable", &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.EHOSTUNREACH)}, false, netflow.Unreachable(netflow.HostUnreachable)},
+		{"prohibited by a proxy", fmt.Errorf("proxy: %w", netflow.Unreachable(netflow.AdminProhibited)), false, netflow.Unreachable(netflow.AdminProhibited)},
+		{"timed out", &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, true, netflow.ICMPError{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := testServe(t, "tcp", testClient, testTarget, &fakeDialer{err: tt.err})
+			env.wait(t, "a failed dial")
+			e, _ := env.flow.ICMPError()
+			if !env.flow.Rejected() || env.flow.Accepted() || env.flow.Dropped() != tt.dropped || e != tt.e {
+				t.Errorf("after a dial that %s: rejected %v, accepted %v, dropped %v, ICMP error %v; want true, false, %v, %v", tt.name, env.flow.Rejected(), env.flow.Accepted(), env.flow.Dropped(), e, tt.dropped, tt.e)
+			}
+		})
+	}
+}
+
 func TestHalfCloseReachesBothEnds(t *testing.T) {
 	env, _, target := testRelayPair(t)
 	if _, err := io.WriteString(env.client, "request"); err != nil {
@@ -322,7 +347,7 @@ func TestCancelClosesTheTarget(t *testing.T) {
 // testReadReset expects the next read of conn to fail as its peer reset it.
 func testReadReset(t *testing.T, conn net.Conn, what string) {
 	t.Helper()
-	if n, err := conn.Read(make([]byte, 1)); !flowconn.IsReset(err) {
+	if n, err := conn.Read(make([]byte, 1)); !netflow.IsReset(err) {
 		t.Fatalf("%s: Read() = %d, %v, want ECONNRESET", what, n, err)
 	}
 }

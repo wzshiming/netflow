@@ -23,14 +23,14 @@ func (c *resetRecorder) Reset() error {
 	return c.Close()
 }
 
-// icmpRecorder is the netflow.ICMPConn of a flow, recording its Unreachable.
+// icmpRecorder is the netflow.ICMPConn of a flow, recording its WriteICMP.
 type icmpRecorder struct {
 	net.Conn
-	code netflow.UnreachableCode
+	e netflow.ICMPError
 }
 
-func (c *icmpRecorder) Unreachable(code netflow.UnreachableCode) error {
-	c.code = code
+func (c *icmpRecorder) WriteICMP(e netflow.ICMPError) error {
+	c.e = e
 	return nil
 }
 
@@ -74,7 +74,7 @@ func TestHandlerPassesTheResetOfATCPConnOnAndCountsItsBytes(t *testing.T) {
 	}
 }
 
-func TestHandlerPassesTheUnreachableOfAUDPConnOn(t *testing.T) {
+func TestHandlerPassesTheWriteICMPToOfAUDPConnOn(t *testing.T) {
 	_, logger := testLogger()
 	target := netip.MustParseAddrPort("192.0.2.9:53")
 	session := flowtest.NewSession(testClient, target)
@@ -84,16 +84,16 @@ func TestHandlerPassesTheUnreachableOfAUDPConnOn(t *testing.T) {
 			t.Errorf("AcceptUDP: %v", err)
 			return
 		}
-		if err := uc.Unreachable(target, netflow.PortUnreachable); err != nil {
-			t.Errorf("Unreachable: %v", err)
+		if err := uc.WriteICMPTo(netflow.Unreachable(netflow.PortUnreachable), target); err != nil {
+			t.Errorf("WriteICMPTo: %v", err)
 		}
 	}), logger).ServeFlow(t.Context(), flowtest.NewFlow("udp", target, testClient, session))
-	if got := session.Unreached(); len(got) != 1 || got[0] != (flowtest.Unreached{Target: target, Code: netflow.PortUnreachable}) {
+	if got := session.ICMPErrors(); len(got) != 1 || got[0] != (flowtest.SentICMP{Target: target, Err: netflow.Unreachable(netflow.PortUnreachable)}) {
 		t.Errorf("the session was sent %v", got)
 	}
 }
 
-func TestHandlerPassesTheUnreachableOfAnICMPConnOn(t *testing.T) {
+func TestHandlerPassesTheWriteICMPOfAnICMPConnOn(t *testing.T) {
 	_, logger := testLogger()
 	conn, peer := net.Pipe()
 	defer peer.Close()
@@ -104,9 +104,9 @@ func TestHandlerPassesTheUnreachableOfAnICMPConnOn(t *testing.T) {
 			t.Errorf("AcceptICMP: %v", err)
 			return
 		}
-		ic.Unreachable(netflow.HostUnreachable)
+		ic.WriteICMP(netflow.TimeExceeded())
 	}), logger).ServeFlow(t.Context(), flowtest.NewFlow("icmp", netip.MustParseAddrPort("192.0.2.9:0"), netip.MustParseAddrPort("198.18.0.2:7"), rec))
-	if rec.code != netflow.HostUnreachable {
-		t.Errorf("Unreachable reached the conn with %v, want host", rec.code)
+	if rec.e != netflow.TimeExceeded() {
+		t.Errorf("WriteICMP reached the conn with %v, want time exceeded", rec.e)
 	}
 }

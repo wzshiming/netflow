@@ -43,7 +43,7 @@ func (v served) Reject()                { v.f.Reject() }
 // refusable is a served flow that can also be refused with an ICMP error.
 type refusable struct{ served }
 
-func (v refusable) Unreachable(code netflow.UnreachableCode) { v.f.Unreachable(code) }
+func (v refusable) RejectICMP(e netflow.ICMPError) { v.f.RejectICMP(e) }
 
 // Accept accepts the flow with the conn as the accept of NewFlow returned it,
 // which [netflow.Accept] returns: a *tls.Conn stays one, for net/http to tell

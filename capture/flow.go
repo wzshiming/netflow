@@ -24,6 +24,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/flowlog"
+	"github.com/wzshiming/netflow/internal/flowconn"
 )
 
 var (
@@ -60,22 +61,21 @@ type Refuse struct {
 	// Drop refuses a tcp flow with no answer at all, as
 	// [netflow.TCPFlow.Drop] does; a flow of another network has none.
 	Drop func()
-	// Unreachable sends the client a Destination Unreachable error of code,
-	// one of the constants of [netflow.UnreachableCode], as the Unreachable
-	// of [netflow.UDPFlow] does.
-	Unreachable func(code netflow.UnreachableCode)
+	// RejectICMP sends the client the ICMP error e, one the ICMP of the
+	// flow can tell, as the RejectICMP of [netflow.UDPFlow] does.
+	RejectICMP func(e netflow.ICMPError)
 }
 
 // NewFlow returns the flow of network from client to target. Its Accept
 // calls accept and hands out the conn it returns, its Reject, Drop and
-// Unreachable call those of refuse; only one of them is called, once. It
+// RejectICMP call those of refuse; only one of them is called, once. It
 // panics if refuse has no Reject.
 //
 // For network "tcp", "udp" or "icmp" the conn is best a [netflow.TCPConn],
 // [netflow.UDPConn] or [netflow.ICMPConn]. Where it lacks their methods, the
 // accept of the network the handler calls hands it out with them: a Reset that
-// does what it can, see [netflow.TCPConn], and a CloseWrite and an Unreachable
-// that fail with [errors.ErrUnsupported]. The conn of a "udp" flow must be a
+// does what it can, see [netflow.TCPConn], and a CloseWrite, a WriteICMPTo and a
+// WriteICMP that fail with [errors.ErrUnsupported]. The conn of a "udp" flow must be a
 // [net.PacketConn].
 func NewFlow(network string, target, client netip.AddrPort, accept func() (net.Conn, error), refuse Refuse) *Flow {
 	if refuse.Reject == nil {
@@ -123,15 +123,15 @@ func (f *Flow) Reject() { f.answer(f.refuse.Reject) }
 // one, unless it is answered already.
 func (f *Flow) Drop() { f.answer(f.refuse.Drop) }
 
-// Unreachable refuses the flow with the Unreachable of its [Refuse] and code,
-// unless it is answered already. Without one, or for a code other than the
-// constants of [netflow.UnreachableCode], it calls its Reject instead.
-func (f *Flow) Unreachable(code netflow.UnreachableCode) {
-	if _, ok := code.ICMPv4(); !ok || f.refuse.Unreachable == nil {
+// RejectICMP refuses the flow with the RejectICMP of its [Refuse] and e,
+// unless it is answered already. Without one, or for an e the ICMP of the
+// flow cannot tell, ICMPv6 for an IPv6 client, it calls its Reject instead.
+func (f *Flow) RejectICMP(e netflow.ICMPError) {
+	if flowconn.CheckICMP(e, f.client.Addr().Unmap().Is6()) != nil || f.refuse.RejectICMP == nil {
 		f.answer(nil)
 		return
 	}
-	f.answer(func() { f.refuse.Unreachable(code) })
+	f.answer(func() { f.refuse.RejectICMP(e) })
 }
 
 // answer refuses the flow with how, or the Reject of its Refuse if how is nil,

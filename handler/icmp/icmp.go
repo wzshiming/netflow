@@ -1,8 +1,7 @@
 // Package icmp provides [netflow.Handler] implementations for ICMP echo
 // sessions. A [Handler] relays the echo requests of a session to their target
 // through an ICMP socket of the machine itself, and the echo replies and the
-// Destination Unreachable errors about them back to the client, as no proxy
-// carries ICMP. An [Echo] answers them itself.
+// ICMP errors about them back to the client, as no proxy carries ICMP. An [Echo] answers them itself.
 //
 // Register them on a [netflow.ServeMux] for the "icmp" network; the package
 // registers nothing itself:
@@ -35,7 +34,7 @@ var _ netflow.Handler = (*Handler)(nil)
 
 // A Handler serves an ICMP echo session by sending its echo requests to their
 // target from a socket of its own and the echo replies of the target, and the
-// Destination Unreachable errors about the requests, back to the client. It
+// ICMP errors about the requests, back to the client. It
 // rejects other flows.
 //
 // The socket is a datagram ICMP one, which Linux grants to the groups of
@@ -73,9 +72,9 @@ type socket struct {
 	// kernelIdent tells that the kernel sends the echo requests under an identifier it picked for the socket and delivers only their replies, as Linux does on a datagram socket.
 	// Any other socket is delivered the ICMP messages of every session, and must tell its own replies by identifier.
 	kernelIdent bool
-	// errQueue, if not nil, reads the ICMP errors the kernel queued apart from the messages of the socket, as Linux does for a datagram one, once a read failed with the error it reports of one, and reports their Destination Unreachable ones.
+	// errQueue, if not nil, reads the ICMP errors the kernel queued apart from the messages of the socket, as Linux does for a datagram one, once a read failed with the error it reports of one, and reports those a netflow.ICMPError tells.
 	// Any other socket reads the errors as messages.
-	errQueue func(report func(netflow.UnreachableCode)) error
+	errQueue func(report func(netflow.ICMPError)) error
 }
 
 func (s *socket) addr(ip netip.Addr) net.Addr {
@@ -153,14 +152,15 @@ func replyType(target netip.Addr) byte {
 // conn or socket fails or ctx ends, and closes both.
 //
 // An echo request the socket fails to send is lost alone. What comes back of
-// the requests are their echo replies and the Destination Unreachable errors
-// about them, from the target or a router on the way, which the session sends
-// its client with the Unreachable of its [netflow.ICMPConn] where it can; the
-// errors of a code no [netflow.UnreachableCode] tells, and other ICMP errors,
-// as Time Exceeded, do not.
+// the requests are their echo replies and the ICMP errors about them, from the
+// target or a router on the way, which the session sends its client with the
+// WriteICMP of its [netflow.ICMPConn] where it can: those a
+// [netflow.ICMPError] tells, as [netflow.ParseICMPv4] and
+// [netflow.ParseICMPv6] parse them, Destination Unreachable, Packet Too Big
+// and Time Exceeded.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
-	icmpFlow, ok := f.(netflow.ICMPFlow)
-	if f.Network() != "icmp" || !ok {
+	icmpFlow, ok := netflow.AsICMP(f)
+	if !ok {
 		f.Reject()
 		return
 	}
@@ -197,16 +197,16 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		reply := replyType(target)
 		message := datagram.Get()
 		defer datagram.Put(message)
-		unreachable := func(code netflow.UnreachableCode) {
+		sendError := func(e netflow.ICMPError) {
 			touch()
-			conn.Unreachable(code)
+			conn.WriteICMP(e)
 		}
 		for {
 			n, from, err := sock.ReadFrom(message[:])
 			if err != nil {
 				// The kernel reports an error it queued, once, as the error of a read.
 				var errno syscall.Errno
-				if sock.errQueue != nil && errors.As(err, &errno) && sock.errQueue(unreachable) == nil {
+				if sock.errQueue != nil && errors.As(err, &errno) && sock.errQueue(sendError) == nil {
 					continue
 				}
 				return
@@ -215,8 +215,8 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 				continue
 			}
 			if !sock.kernelIdent {
-				if code, ok := unreachableOf(message[:n], target, ident, true); ok {
-					unreachable(code)
+				if e, ok := errorOf(message[:n], target, ident, true); ok {
+					sendError(e)
 					continue
 				}
 			}

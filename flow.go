@@ -5,8 +5,8 @@
 // and hands each TCP connection, UDP session and ICMP echo session it takes to
 // a [Handler] as a [Flow]. A handler answers a flow by accepting it, which
 // gives it the connection of the flow, or by refusing it: [Flow.Reject] resets
-// a TCP client, [TCPFlow.Drop] leaves it unanswered, and the Unreachable of a
-// flow sends it an ICMP error:
+// a TCP client, [TCPFlow.Drop] leaves it unanswered, and the RejectICMP of a
+// flow sends it an [ICMPError]:
 //
 //	func echo(ctx context.Context, f netflow.Flow) {
 //		conn, err := netflow.Accept(f)
@@ -17,23 +17,31 @@
 //		io.Copy(conn, conn)
 //	}
 //
-// A flow of each network is a [TCPFlow], [UDPFlow] or [ICMPFlow], whose accept
-// returns a conn with what only that network has: a [TCPConn] ends its
-// connection with a half-close or a reset, and a [UDPConn] and an [ICMPConn]
-// send their client the ICMP error a relay met on the way to the target:
+// A flow of each network is a [TCPFlow], [UDPFlow] or [ICMPFlow], which
+// [AsTCP], [AsUDP] and [AsICMP] take it as, whose accept returns a conn with
+// what only that network has: a [TCPConn] ends its connection with a
+// half-close or a reset, and a [UDPConn] and an [ICMPConn] send their client
+// the ICMP error a relay met on the way to the target. [RefuseFor] refuses a
+// flow as the error of a dial of its target tells the target refused it:
 //
 //	func relay(ctx context.Context, f netflow.Flow) {
-//		tf, ok := f.(netflow.TCPFlow)
-//		if f.Network() != "tcp" || !ok {
+//		tf, ok := netflow.AsTCP(f)
+//		if !ok {
 //			f.Reject()
 //			return
 //		}
+//		target, err := dial(ctx, f.Target())
+//		if err != nil {
+//			netflow.RefuseFor(f, err)
+//			return
+//		}
+//		defer target.Close()
 //		conn, err := tf.AcceptTCP()
 //		if err != nil {
 //			return
 //		}
 //		defer conn.Close()
-//		if !serve(conn) {
+//		if !relayBoth(conn, target) {
 //			conn.Reset()
 //		}
 //	}
@@ -89,9 +97,9 @@ import (
 // capture and not yet answered. It has what every flow has: where it goes, and
 // that it can be rejected. A flow of network "tcp", "udp" or "icmp" is also a
 // [TCPFlow], [UDPFlow] or [ICMPFlow], which accepts it and refuses it in the
-// other ways of that network; a handler tells the network of a flow by Network,
-// then takes the flow as the one of that network. [Accept] accepts a flow of
-// any of them, for a handler that needs no more than its net.Conn.
+// other ways of that network; a handler takes a flow as the one of its network
+// with [AsTCP], [AsUDP] or [AsICMP]. [Accept] accepts a flow of any of them,
+// for a handler that needs no more than its net.Conn.
 //
 // A UDP session carries every datagram one client address and port sends, to
 // any target, until its conn is closed or the flow rejected. An ICMP session
@@ -135,11 +143,11 @@ type TCPFlow interface {
 	// leave a flow unanswered rejects it instead.
 	Drop()
 
-	// Unreachable refuses the flow by sending its client a Destination
-	// Unreachable error of code, as [UDPFlow.Unreachable] does. Some
-	// clients abort a connection on the error at once and others retry
-	// until they time out: Reject is what refuses one for sure.
-	Unreachable(code UnreachableCode)
+	// RejectICMP refuses the flow by sending its client the ICMP error e,
+	// as [UDPFlow.RejectICMP] does. Some clients abort a connection on a
+	// Destination Unreachable error at once and others retry until they
+	// time out: Reject is what refuses one for sure.
+	RejectICMP(e ICMPError)
 }
 
 // A TCPConn is the conn of an accepted [TCPFlow]: it carries the bytes of the
@@ -173,12 +181,12 @@ type UDPFlow interface {
 	// AcceptUDP answers the flow, and returns the conn of the session.
 	AcceptUDP() (UDPConn, error)
 
-	// Unreachable refuses the flow by sending its client a Destination
-	// Unreachable error of code, ICMP for an IPv4 flow and ICMPv6 for an
-	// IPv6 one, that quotes the packet the flow began with. A capture that
-	// cannot send it rejects the flow instead, as Unreachable does for a
-	// code other than the constants of [UnreachableCode].
-	Unreachable(code UnreachableCode)
+	// RejectICMP refuses the flow by sending its client the ICMP error e,
+	// ICMP for an IPv4 flow and ICMPv6 for an IPv6 one, that quotes the
+	// packet the flow began with. A capture that cannot send it rejects the
+	// flow instead, as RejectICMP does for an e the ICMP of the flow cannot
+	// tell, see [ICMPError.ICMPv4] and [ICMPError.ICMPv6].
+	RejectICMP(e ICMPError)
 }
 
 // A UDPConn is the conn of an accepted [UDPFlow], the datagrams of its session.
@@ -191,13 +199,13 @@ type UDPConn interface {
 	net.Conn
 	net.PacketConn
 
-	// Unreachable sends the client a Destination Unreachable error of code,
-	// ICMP for an IPv4 session and ICMPv6 for an IPv6 one, as though a
-	// datagram it sent to target met it on its way: for a relay to tell the
-	// client what its target or the path to it told the relay. It returns
-	// [errors.ErrUnsupported] where the capture cannot send one, and an
-	// error for a code other than the constants of [UnreachableCode].
-	Unreachable(target netip.AddrPort, code UnreachableCode) error
+	// WriteICMPTo sends the client the ICMP error e, ICMP for an IPv4
+	// session and ICMPv6 for an IPv6 one, as though a datagram it sent to
+	// target met it on its way: for a relay to tell the client what its
+	// target or the path to it told the relay, as [ICMPErrorOf] finds it.
+	// It returns [errors.ErrUnsupported] where the capture cannot send one,
+	// and an error for an e the ICMP of the session cannot tell.
+	WriteICMPTo(e ICMPError, target netip.AddrPort) error
 }
 
 // An ICMPFlow is a [Flow] of network "icmp": every such flow is one. It is
@@ -209,9 +217,9 @@ type ICMPFlow interface {
 	// session.
 	AcceptICMP() (ICMPConn, error)
 
-	// Unreachable refuses the flow by sending its client a Destination
-	// Unreachable error of code, as [UDPFlow.Unreachable] does.
-	Unreachable(code UnreachableCode)
+	// RejectICMP refuses the flow by sending its client the ICMP error e,
+	// as [UDPFlow.RejectICMP] does.
+	RejectICMP(e ICMPError)
 }
 
 // Accept accepts f and returns its conn as a net.Conn: for a handler that
@@ -224,16 +232,7 @@ type ICMPFlow interface {
 // It fails, leaving f unanswered, for a flow of another network, or one that
 // is not the flow of its network.
 func Accept(f Flow) (net.Conn, error) {
-	typed := false
-	switch f.Network() {
-	case "tcp":
-		_, typed = f.(TCPFlow)
-	case "udp":
-		_, typed = f.(UDPFlow)
-	case "icmp":
-		_, typed = f.(ICMPFlow)
-	}
-	if !typed {
+	if !ofItsNetwork(f) {
 		return nil, fmt.Errorf("netflow: accept a %s flow, a %T: not the flow of its network", f.Network(), f)
 	}
 	if a, ok := f.(interface{ Accept() (net.Conn, error) }); ok {
@@ -257,23 +256,71 @@ func asConn[C net.Conn](conn C, err error) (net.Conn, error) {
 	return conn, nil
 }
 
-// unreachable returns how f, as the flow of its network, is refused with an ICMP error; ok is false for a flow of another network, or one that is not the flow of its network.
-func unreachable(f Flow) (refuse func(UnreachableCode), ok bool) {
-	switch f.Network() {
-	case "tcp":
-		if tf, ok := f.(TCPFlow); ok {
-			return tf.Unreachable, true
-		}
-	case "udp":
-		if uf, ok := f.(UDPFlow); ok {
-			return uf.Unreachable, true
-		}
-	case "icmp":
-		if icmpFlow, ok := f.(ICMPFlow); ok {
-			return icmpFlow.Unreachable, true
-		}
+// AsTCP returns f as the [TCPFlow] it is if its network is "tcp"; ok is false
+// for a flow of another network, or one that is no TCPFlow.
+func AsTCP(f Flow) (tf TCPFlow, ok bool) { return as[TCPFlow](f, "tcp") }
+
+// AsUDP returns f as the [UDPFlow] it is if its network is "udp"; ok is false
+// for a flow of another network, or one that is no UDPFlow.
+func AsUDP(f Flow) (uf UDPFlow, ok bool) { return as[UDPFlow](f, "udp") }
+
+// AsICMP returns f as the [ICMPFlow] it is if its network is "icmp"; ok is
+// false for a flow of another network, or one that is no ICMPFlow.
+func AsICMP(f Flow) (icmpFlow ICMPFlow, ok bool) { return as[ICMPFlow](f, "icmp") }
+
+// as returns f as an F if its network is network. The network is checked as
+// well, as a flow may be the flow of more networks than its own, as a double
+// of a test is.
+func as[F Flow](f Flow, network string) (F, bool) {
+	typed, ok := f.(F)
+	if !ok || f.Network() != network {
+		var zero F
+		return zero, false
 	}
-	return nil, false
+	return typed, true
+}
+
+// RejectICMP refuses f with the RejectICMP of the flow of its network, which
+// sends its client the ICMP error e, and rejects a flow of another network.
+func RejectICMP(f Flow, e ICMPError) {
+	if r, ok := f.(interface{ RejectICMP(ICMPError) }); ok && ofItsNetwork(f) {
+		r.RejectICMP(e)
+		return
+	}
+	f.Reject()
+}
+
+// ofItsNetwork reports whether f is the [TCPFlow], [UDPFlow] or [ICMPFlow] of its network.
+func ofItsNetwork(f Flow) bool {
+	_, tcp := AsTCP(f)
+	_, udp := AsUDP(f)
+	_, icmp := AsICMP(f)
+	return tcp || udp || icmp
+}
+
+// RefuseFor refuses f as err, the error of a dial of its target, tells the
+// target or the path to it refused it, for its client to learn what it would
+// have learned without the relay:
+//
+//   - a TCP flow whose target refused the connection, an err ICMPErrorOf tells
+//     a [PortUnreachable] of, is rejected: reset, as the target reset it;
+//   - an err that tells of another ICMP error, as [ICMPErrorOf] finds it,
+//     refuses the flow with it, as [RejectICMP] does;
+//   - a TCP flow whose dial timed out is dropped, its client left to time out
+//     as well, see [TCPFlow.Drop];
+//   - any other err rejects the flow.
+func RefuseFor(f Flow, err error) {
+	tf, tcp := AsTCP(f)
+	if e, ok := ICMPErrorOf(err); ok {
+		if code, _ := e.Unreachable(); !tcp || code != PortUnreachable {
+			RejectICMP(f, e)
+			return
+		}
+	} else if tcp && isTimeout(err) {
+		tf.Drop()
+		return
+	}
+	f.Reject()
 }
 
 // An ICMPConn is the conn of an accepted [ICMPFlow], the echo requests of its
@@ -286,13 +333,12 @@ func unreachable(f Flow) (refuse func(UnreachableCode), ok bool) {
 type ICMPConn interface {
 	net.Conn
 
-	// Unreachable sends the client a Destination Unreachable error of code
-	// about its echo requests, ICMP for an IPv4 session and ICMPv6 for an
-	// IPv6 one, as though one met it on its way to the Target of the flow.
-	// It returns [errors.ErrUnsupported] where the capture cannot send one,
-	// and an error for a code other than the constants of
-	// [UnreachableCode].
-	Unreachable(code UnreachableCode) error
+	// WriteICMP sends the client the ICMP error e about its echo requests,
+	// ICMP for an IPv4 session and ICMPv6 for an IPv6 one, as though one
+	// met it on its way to the Target of the flow. It returns
+	// [errors.ErrUnsupported] where the capture cannot send one, and an
+	// error for an e the ICMP of the session cannot tell.
+	WriteICMP(e ICMPError) error
 }
 
 // A Handler serves the flows a capture takes.
@@ -333,7 +379,7 @@ func RejectHandler() Handler {
 // it unanswered already.
 func DropHandler() Handler {
 	return HandlerFunc(func(_ context.Context, f Flow) {
-		if tf, ok := f.(TCPFlow); ok && f.Network() == "tcp" {
+		if tf, ok := AsTCP(f); ok {
 			tf.Drop()
 			return
 		}
@@ -341,19 +387,12 @@ func DropHandler() Handler {
 	})
 }
 
-// UnreachableHandler returns a handler that refuses every flow with an ICMP
-// error of code, as the Unreachable of [TCPFlow], [UDPFlow] and [ICMPFlow]
-// does, and rejects a flow of another network. This one tells a client at once
-// that QUIC is not there, where a dropped session leaves it to wait before it
-// falls back to TCP:
+// RejectICMPHandler returns a handler that refuses every flow with the ICMP
+// error e, as [RejectICMP] does. This one tells a client at once that QUIC is
+// not there, where a dropped session leaves it to wait before it falls back to
+// TCP:
 //
-//	mux.Handle("udp", ":443", netflow.UnreachableHandler(netflow.PortUnreachable))
-func UnreachableHandler(code UnreachableCode) Handler {
-	return HandlerFunc(func(_ context.Context, f Flow) {
-		if refuse, ok := unreachable(f); ok {
-			refuse(code)
-			return
-		}
-		f.Reject()
-	})
+//	mux.Handle("udp", ":443", netflow.RejectICMPHandler(netflow.Unreachable(netflow.PortUnreachable)))
+func RejectICMPHandler(e ICMPError) Handler {
+	return HandlerFunc(func(_ context.Context, f Flow) { RejectICMP(f, e) })
 }

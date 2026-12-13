@@ -57,8 +57,8 @@ type Handler struct {
 // flow of the TLS connection, which it closes once that returns. A handshake
 // that fails, or that ctx ends, closes the connection.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
-	tf, ok := f.(netflow.TCPFlow)
-	if f.Network() != "tcp" || !ok || h.Config == nil || h.Handler == nil {
+	tf, ok := netflow.AsTCP(f)
+	if !ok || h.Config == nil || h.Handler == nil {
 		f.Reject()
 		return
 	}

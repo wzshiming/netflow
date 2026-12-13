@@ -29,8 +29,8 @@ type Echo struct {
 // ServeFlow accepts the session f and answers its echo requests until it idles,
 // its conn fails or ctx ends, and then closes it.
 func (h Echo) ServeFlow(ctx context.Context, f netflow.Flow) {
-	icmpFlow, ok := f.(netflow.ICMPFlow)
-	if f.Network() != "icmp" || !ok {
+	icmpFlow, ok := netflow.AsICMP(f)
+	if !ok {
 		f.Reject()
 		return
 	}

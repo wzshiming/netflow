@@ -24,8 +24,8 @@ func TCP(c net.Conn) netflow.TCPConn {
 	return connwrap.Conn{Conn: c}
 }
 
-// UDP returns c as a [netflow.UDPConn]: c if it is one, else c with an
-// Unreachable that fails with [errors.ErrUnsupported]. It fails for a c that
+// UDP returns c as a [netflow.UDPConn]: c if it is one, else c with a
+// WriteICMPTo that fails with [errors.ErrUnsupported]. It fails for a c that
 // is no [net.PacketConn].
 func UDP(c net.Conn) (netflow.UDPConn, error) {
 	if u, ok := c.(netflow.UDPConn); ok {
@@ -38,7 +38,7 @@ func UDP(c net.Conn) (netflow.UDPConn, error) {
 	return udpConn{Conn: c, pc: pc}, nil
 }
 
-// udpConn is the conn of a UDP session without an Unreachable.
+// udpConn is the conn of a UDP session without a WriteICMPTo.
 type udpConn struct {
 	net.Conn
 	pc net.PacketConn
@@ -47,12 +47,12 @@ type udpConn struct {
 func (c udpConn) ReadFrom(b []byte) (int, net.Addr, error)     { return c.pc.ReadFrom(b) }
 func (c udpConn) WriteTo(b []byte, addr net.Addr) (int, error) { return c.pc.WriteTo(b, addr) }
 
-func (udpConn) Unreachable(netip.AddrPort, netflow.UnreachableCode) error {
+func (udpConn) WriteICMPTo(netflow.ICMPError, netip.AddrPort) error {
 	return errors.ErrUnsupported
 }
 
-// ICMP returns c as a [netflow.ICMPConn]: c if it is one, else c with an
-// Unreachable that fails with [errors.ErrUnsupported].
+// ICMP returns c as a [netflow.ICMPConn]: c if it is one, else c with a
+// WriteICMP that fails with [errors.ErrUnsupported].
 func ICMP(c net.Conn) netflow.ICMPConn {
 	if i, ok := c.(netflow.ICMPConn); ok {
 		return i
@@ -60,51 +60,28 @@ func ICMP(c net.Conn) netflow.ICMPConn {
 	return icmpConn{c}
 }
 
-// icmpConn is the conn of an ICMP echo session without an Unreachable.
+// icmpConn is the conn of an ICMP echo session without a WriteICMP.
 type icmpConn struct {
 	net.Conn
 }
 
-func (icmpConn) Unreachable(netflow.UnreachableCode) error { return errors.ErrUnsupported }
+func (icmpConn) WriteICMP(netflow.ICMPError) error { return errors.ErrUnsupported }
 
-// CheckCode returns an error for a code other than the constants of
-// [netflow.UnreachableCode], as the Unreachable of a conn does.
-func CheckCode(code netflow.UnreachableCode) error {
-	if _, ok := code.ICMPv4(); !ok {
-		return fmt.Errorf("netflow: unknown unreachable code %d", uint8(code))
+// CheckICMP returns an error for an e that the ICMP of a session cannot tell,
+// ICMPv6 for an IPv6 one, as a WriteICMP or WriteICMPTo does.
+func CheckICMP(e netflow.ICMPError, ipv6 bool) error {
+	ok := false
+	if ipv6 {
+		_, _, _, ok = e.ICMPv6()
+	} else {
+		_, _, _, ok = e.ICMPv4()
+	}
+	if !ok {
+		family := "ICMP"
+		if ipv6 {
+			family = "ICMPv6"
+		}
+		return fmt.Errorf("netflow: %s cannot tell %v", family, e)
 	}
 	return nil
-}
-
-// IsReset reports whether err of a socket tells that its peer reset the
-// connection: [syscall.ECONNRESET], or what a socket of the system returns for
-// it, as WSAECONNRESET on Windows.
-func IsReset(err error) bool { return isAny(err, resetErrnos) }
-
-// CodeOf returns the code of the Destination Unreachable error that err of a
-// socket tells of: [netflow.PortUnreachable] for a refused connection or
-// datagram, [syscall.ECONNREFUSED], [netflow.HostUnreachable] for
-// [syscall.EHOSTUNREACH] and [netflow.NetUnreachable] for
-// [syscall.ENETUNREACH], or what a socket of the system returns for them, as
-// WSAECONNREFUSED on Windows. ok is false for any other err.
-func CodeOf(err error) (code netflow.UnreachableCode, ok bool) {
-	switch {
-	case isAny(err, refusedErrnos):
-		return netflow.PortUnreachable, true
-	case isAny(err, hostUnreachableErrnos):
-		return netflow.HostUnreachable, true
-	case isAny(err, netUnreachableErrnos):
-		return netflow.NetUnreachable, true
-	}
-	return 0, false
-}
-
-// isAny reports whether err is any of targets.
-func isAny(err error, targets []error) bool {
-	for _, target := range targets {
-		if errors.Is(err, target) {
-			return true
-		}
-	}
-	return false
 }

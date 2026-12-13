@@ -31,9 +31,8 @@ type Flow struct {
 	accepted bool
 	rejected bool
 	dropped  bool
-	// unreachable is the code of Unreachable, if refusedUnreachable.
-	unreachable        netflow.UnreachableCode
-	refusedUnreachable bool
+	// icmpError is the error of RejectICMP, the zero one if not.
+	icmpError netflow.ICMPError
 }
 
 var (
@@ -126,10 +125,10 @@ func (f *Flow) Reject() { f.refuse(func() {}) }
 // the flow was refused, it does nothing.
 func (f *Flow) Drop() { f.refuse(func() { f.dropped = true }) }
 
-// Unreachable records that the flow was refused with an ICMP error of code.
-// After Accept, or once the flow was refused, it does nothing.
-func (f *Flow) Unreachable(code netflow.UnreachableCode) {
-	f.refuse(func() { f.unreachable, f.refusedUnreachable = code, true })
+// RejectICMP records that the flow was refused with the ICMP error e. After
+// Accept, or once the flow was refused, it does nothing.
+func (f *Flow) RejectICMP(e netflow.ICMPError) {
+	f.refuse(func() { f.icmpError = e })
 }
 
 // refuse records that the flow was refused, and how, with f.mu held, unless
@@ -151,7 +150,7 @@ func (f *Flow) Accepted() bool {
 }
 
 // Rejected reports whether the flow was refused before any Accept, by
-// Reject, Drop or Unreachable.
+// Reject, Drop or RejectICMP.
 func (f *Flow) Rejected() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -165,10 +164,10 @@ func (f *Flow) Dropped() bool {
 	return f.dropped
 }
 
-// UnreachableCode returns the code the flow was refused with by Unreachable;
-// ok is false if it was not.
-func (f *Flow) UnreachableCode() (code netflow.UnreachableCode, ok bool) {
+// ICMPError returns the error the flow was refused with by RejectICMP; ok is
+// false if it was not.
+func (f *Flow) ICMPError() (e netflow.ICMPError, ok bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.unreachable, f.refusedUnreachable
+	return f.icmpError, f.icmpError != netflow.ICMPError{}
 }

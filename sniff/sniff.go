@@ -106,7 +106,7 @@ var _ netflow.Handler = (*Handler)(nil)
 // TCP flow is reset, where its conn can be, else closed, and a UDP session
 // closed. Its other refusals can do no more, and do the same. Its conn
 // passes on the methods of its network, the Reset of a TCP flow and the
-// Unreachable of a UDP session.
+// WriteICMPTo of a UDP session.
 type Handler struct {
 	// Handler serves the flows, with the domain found.
 	Handler netflow.Handler
@@ -338,10 +338,10 @@ type replayPacketConn struct {
 
 var _ netflow.UDPConn = (*replayPacketConn)(nil)
 
-// Unreachable sends the client an ICMP error with the Unreachable of the conn of the session.
-func (c *replayPacketConn) Unreachable(target netip.AddrPort, code netflow.UnreachableCode) error {
+// WriteICMPTo sends the client an ICMP error with the WriteICMPTo of the conn of the session.
+func (c *replayPacketConn) WriteICMPTo(e netflow.ICMPError, target netip.AddrPort) error {
 	if uc, ok := c.Conn.(netflow.UDPConn); ok {
-		return uc.Unreachable(target, code)
+		return uc.WriteICMPTo(e, target)
 	}
 	return errors.ErrUnsupported
 }

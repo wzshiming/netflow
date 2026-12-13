@@ -3,8 +3,9 @@ package netflow
 import "strconv"
 
 // An UnreachableCode is why a flow is unreachable, as a Destination
-// Unreachable error tells its client. Its value is no ICMP code: those of
-// ICMP and ICMPv6 differ, and ICMPv4 and ICMPv6 return them.
+// Unreachable error, an [ICMPError] of [Unreachable], tells its client. Its
+// value is no ICMP code: those of ICMP and ICMPv6 differ, and ICMPv4 and
+// ICMPv6 return them.
 type UnreachableCode uint8
 
 const (

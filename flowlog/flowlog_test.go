@@ -159,7 +159,7 @@ func TestHandlerLogsHowAFlowWasRefused(t *testing.T) {
 		want    string
 	}{
 		{"tcp", func(f netflow.Flow) { f.(netflow.TCPFlow).Drop() }, "dropped"},
-		{"udp", func(f netflow.Flow) { f.(netflow.UDPFlow).Unreachable(netflow.PortUnreachable) }, "unreachable (port)"},
+		{"udp", func(f netflow.Flow) { f.(netflow.UDPFlow).RejectICMP(netflow.Unreachable(netflow.PortUnreachable)) }, "unreachable (port)"},
 		{"tcp", func(f netflow.Flow) { f.(netflow.TCPFlow).Drop(); f.Reject() }, "dropped"},
 	} {
 		t.Run(tt.want, func(t *testing.T) {
@@ -180,9 +180,9 @@ func TestHandlerLogsHowAFlowWasRefused(t *testing.T) {
 func TestHandlerPassesARefusalOnToTheFlow(t *testing.T) {
 	_, logger := testLogger()
 	served := flowtest.NewFlow("udp", netip.MustParseAddrPort("192.0.2.9:443"), testClient, nil)
-	Handler(netflow.UnreachableHandler(netflow.HostUnreachable), logger).ServeFlow(t.Context(), served)
-	if code, ok := served.UnreachableCode(); !ok || code != netflow.HostUnreachable {
-		t.Fatalf("UnreachableCode() = %v, %v; want host, true", code, ok)
+	Handler(netflow.RejectICMPHandler(netflow.Unreachable(netflow.HostUnreachable)), logger).ServeFlow(t.Context(), served)
+	if e, ok := served.ICMPError(); !ok || e != netflow.Unreachable(netflow.HostUnreachable) {
+		t.Fatalf("ICMPError() = %v, %v; want unreachable (host), true", e, ok)
 	}
 	served = flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.0.2.9:443"), testClient, nil)
 	Handler(netflow.DropHandler(), logger).ServeFlow(t.Context(), served)

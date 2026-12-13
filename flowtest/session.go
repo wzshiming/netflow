@@ -20,7 +20,7 @@ var _ netflow.UDPConn = (*Session)(nil)
 // A Session is a double of the conn the Accept of a udp flow returns, a
 // [netflow.UDPConn]. The handler reads with ReadFrom what the test sends with
 // Send, and the test takes with NextReply what the handler writes with WriteTo,
-// and with Unreached the errors it sends with Unreachable. As the conn of a
+// and with ICMPErrors the errors it sends with WriteICMPTo. As the conn of a
 // real session, it is also a conn connected to the target, with Read and Write,
 // and its reads keep a deadline.
 type Session struct {
@@ -30,15 +30,15 @@ type Session struct {
 	closed         chan struct{}
 	closeOnce      sync.Once
 
-	mu        sync.Mutex
-	unreached []Unreached
+	mu         sync.Mutex
+	icmpErrors []SentICMP
 }
 
-// Unreached is a Destination Unreachable error a handler sent the client of a
-// [Session]: about the datagrams it sent to Target, of Code.
-type Unreached struct {
+// SentICMP is an ICMP error a handler sent the client of a [Session]: Err,
+// about the datagrams it sent to Target.
+type SentICMP struct {
 	Target netip.AddrPort
-	Code   netflow.UnreachableCode
+	Err    netflow.ICMPError
 }
 
 // NewSession returns a new, open session of client, whose flow has the target
@@ -132,12 +132,12 @@ func (s *Session) WriteTo(b []byte, addr net.Addr) (int, error) {
 	return len(b), nil
 }
 
-// Unreachable records that the client was sent an ICMP error of code about
-// its datagrams to target, an IPv4-mapped one as IPv4. It fails for a code
-// other than the constants of [netflow.UnreachableCode], and once the session
-// is closed with [net.ErrClosed].
-func (s *Session) Unreachable(target netip.AddrPort, code netflow.UnreachableCode) error {
-	if err := flowconn.CheckCode(code); err != nil {
+// WriteICMPTo records that the client was sent the ICMP error e about its
+// datagrams to target, an IPv4-mapped one as IPv4. It fails for an e the ICMP
+// of the client cannot tell, ICMPv6 for an IPv6 one, and once the session is
+// closed with [net.ErrClosed].
+func (s *Session) WriteICMPTo(e netflow.ICMPError, target netip.AddrPort) error {
+	if err := flowconn.CheckICMP(e, s.client.Addr().Unmap().Is6()); err != nil {
 		return err
 	}
 	if s.Closed() {
@@ -145,15 +145,15 @@ func (s *Session) Unreachable(target netip.AddrPort, code netflow.UnreachableCod
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.unreached = append(s.unreached, Unreached{addrport.Unmap(target), code})
+	s.icmpErrors = append(s.icmpErrors, SentICMP{addrport.Unmap(target), e})
 	return nil
 }
 
-// Unreached returns the errors Unreachable recorded, oldest first.
-func (s *Session) Unreached() []Unreached {
+// ICMPErrors returns the errors WriteICMPTo recorded, oldest first.
+func (s *Session) ICMPErrors() []SentICMP {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]Unreached(nil), s.unreached...)
+	return append([]SentICMP(nil), s.icmpErrors...)
 }
 
 // Close ends the session. It may be called more than once.

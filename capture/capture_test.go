@@ -25,7 +25,7 @@ func testFlow() (f *Flow, accepts, rejects *atomic.Int32, peer net.Conn) {
 	return testFlowRefusing(Refuse{})
 }
 
-// testFlowRefusing returns a flow as testFlow does, refused with the Drop and Unreachable of refuse.
+// testFlowRefusing returns a flow as testFlow does, refused with the Drop and RejectICMP of refuse.
 func testFlowRefusing(refuse Refuse) (f *Flow, accepts, rejects *atomic.Int32, peer net.Conn) {
 	accepts, rejects = new(atomic.Int32), new(atomic.Int32)
 	conn, peer := net.Pipe()
@@ -308,10 +308,10 @@ func TestNewFlowWithoutRejectPanics(t *testing.T) {
 	NewFlow("tcp", target, client, nil, Refuse{Drop: func() {}})
 }
 
-func TestFlowDropAndUnreachableRejectWithoutTheirOwn(t *testing.T) {
+func TestFlowDropAndRejectICMPRejectWithoutTheirOwn(t *testing.T) {
 	for name, refuse := range map[string]func(*Flow){
-		"Drop":        (*Flow).Drop,
-		"Unreachable": func(f *Flow) { f.Unreachable(netflow.PortUnreachable) },
+		"Drop":       (*Flow).Drop,
+		"RejectICMP": func(f *Flow) { f.RejectICMP(netflow.Unreachable(netflow.PortUnreachable)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _, rejects, _ := testFlow()
@@ -337,40 +337,53 @@ func TestFlowDropOnce(t *testing.T) {
 	}
 }
 
-func TestFlowUnreachableOnce(t *testing.T) {
-	var codes []netflow.UnreachableCode
-	f, _, rejects, _ := testFlowRefusing(Refuse{Unreachable: func(code netflow.UnreachableCode) { codes = append(codes, code) }})
-	f.Unreachable(netflow.AdminProhibited)
-	f.Unreachable(netflow.PortUnreachable)
+func TestFlowRejectICMPOnce(t *testing.T) {
+	var errs []netflow.ICMPError
+	f, _, rejects, _ := testFlowRefusing(Refuse{RejectICMP: func(e netflow.ICMPError) { errs = append(errs, e) }})
+	f.RejectICMP(netflow.Unreachable(netflow.AdminProhibited))
+	f.RejectICMP(netflow.TimeExceeded())
 	f.Drop()
 	if _, err := f.Accept(); !errors.Is(err, ErrRejected) {
-		t.Fatalf("Accept after Unreachable = %v, want ErrRejected", err)
+		t.Fatalf("Accept after RejectICMP = %v, want ErrRejected", err)
 	}
-	if len(codes) != 1 || codes[0] != netflow.AdminProhibited || rejects.Load() != 0 {
-		t.Fatalf("unreachable called with %v, reject %d times; want [prohibited], 0", codes, rejects.Load())
+	if len(errs) != 1 || errs[0] != netflow.Unreachable(netflow.AdminProhibited) || rejects.Load() != 0 {
+		t.Fatalf("RejectICMP called with %v, reject %d times; want [unreachable (prohibited)], 0", errs, rejects.Load())
 	}
 }
 
-func TestFlowUnreachableRejectsForAnUnknownCode(t *testing.T) {
-	called := false
-	f, _, rejects, _ := testFlowRefusing(Refuse{Unreachable: func(netflow.UnreachableCode) { called = true }})
-	f.Unreachable(0)
-	if called || rejects.Load() != 1 {
-		t.Fatalf("unreachable called %v, reject %d times; want false, 1", called, rejects.Load())
+func TestFlowRejectICMPRejectsAnErrorItsICMPCannotTell(t *testing.T) {
+	v6 := netip.MustParseAddrPort("[fd00::2]:40000")
+	for name, tt := range map[string]struct {
+		client netip.AddrPort
+		e      netflow.ICMPError
+	}{
+		"no error":                  {client, netflow.ICMPError{}},
+		"an unknown code":           {client, netflow.Unreachable(0)},
+		"an mtu past 16 bits":       {client, netflow.PacketTooBig(1 << 16)},
+		"an mtu below IPv6's least": {v6, netflow.PacketTooBig(1000)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			called, rejected := false, false
+			f := NewFlow("udp", target, tt.client, nil, Refuse{Reject: func() { rejected = true }, RejectICMP: func(netflow.ICMPError) { called = true }})
+			f.RejectICMP(tt.e)
+			if called || !rejected {
+				t.Fatalf("RejectICMP of %v called %v, rejected %v; want false, true", tt.e, called, rejected)
+			}
+		})
 	}
 }
 
 func TestFlowNotRefusedAfterAccept(t *testing.T) {
-	dropped, unreachable := false, false
+	dropped, icmp := false, false
 	f, _, rejects, _ := testFlowRefusing(Refuse{
-		Drop:        func() { dropped = true },
-		Unreachable: func(netflow.UnreachableCode) { unreachable = true },
+		Drop:       func() { dropped = true },
+		RejectICMP: func(netflow.ICMPError) { icmp = true },
 	})
 	f.Accept()
 	f.Drop()
-	f.Unreachable(netflow.PortUnreachable)
-	if dropped || unreachable || rejects.Load() != 0 {
-		t.Fatalf("after Accept: dropped %v, unreachable %v, rejected %d times", dropped, unreachable, rejects.Load())
+	f.RejectICMP(netflow.Unreachable(netflow.PortUnreachable))
+	if dropped || icmp || rejects.Load() != 0 {
+		t.Fatalf("after Accept: dropped %v, rejected with an ICMP error %v, rejected %d times", dropped, icmp, rejects.Load())
 	}
 }
 
@@ -474,7 +487,7 @@ func TestAcceptUDPOfAConnThatIsNoPacketConnFails(t *testing.T) {
 	}
 }
 
-func TestAcceptICMPGivesAConnAnUnreachableThatIsUnsupported(t *testing.T) {
+func TestAcceptICMPGivesAConnAWriteICMPThatIsUnsupported(t *testing.T) {
 	conn, peer := net.Pipe()
 	defer peer.Close()
 	f := NewFlow("icmp", target, client, func() (net.Conn, error) { return conn, nil }, Refuse{Reject: func() {}})
@@ -482,37 +495,37 @@ func TestAcceptICMPGivesAConnAnUnreachableThatIsUnsupported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AcceptICMP = %v", err)
 	}
-	if err := ic.Unreachable(netflow.HostUnreachable); !errors.Is(err, errors.ErrUnsupported) {
-		t.Fatalf("Unreachable = %v, want errors.ErrUnsupported", err)
+	if err := ic.WriteICMP(netflow.Unreachable(netflow.HostUnreachable)); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("WriteICMP = %v, want errors.ErrUnsupported", err)
 	}
 }
 
-func TestPacketConnUnreachable(t *testing.T) {
+func TestPacketConnWriteICMPTo(t *testing.T) {
 	type sent struct {
 		target netip.AddrPort
-		code   netflow.UnreachableCode
+		e      netflow.ICMPError
 	}
 	var got []sent
 	conn := &PacketConn{Session: NewSession(0), Client: client, Target: target}
-	if err := conn.Unreachable(target, netflow.PortUnreachable); !errors.Is(err, errors.ErrUnsupported) {
-		t.Fatalf("Unreachable without SendUnreachable = %v, want errors.ErrUnsupported", err)
+	if err := conn.WriteICMPTo(netflow.Unreachable(netflow.PortUnreachable), target); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("WriteICMPTo without SendICMP = %v, want errors.ErrUnsupported", err)
 	}
-	conn.SendUnreachable = func(target netip.AddrPort, code netflow.UnreachableCode) error {
-		got = append(got, sent{target, code})
+	conn.SendICMP = func(e netflow.ICMPError, target netip.AddrPort) error {
+		got = append(got, sent{target, e})
 		return nil
 	}
 	mapped := netip.AddrPortFrom(netip.AddrFrom16(target.Addr().As16()), target.Port())
-	if err := conn.Unreachable(mapped, netflow.PortUnreachable); err != nil {
-		t.Fatalf("Unreachable = %v", err)
+	if err := conn.WriteICMPTo(netflow.Unreachable(netflow.PortUnreachable), mapped); err != nil {
+		t.Fatalf("WriteICMPTo = %v", err)
 	}
-	if err := conn.Unreachable(target, 0); err == nil {
-		t.Fatal("Unreachable of an unknown code succeeded")
+	if err := conn.WriteICMPTo(netflow.Unreachable(0), target); err == nil {
+		t.Fatal("WriteICMPTo of an unknown code succeeded")
 	}
 	conn.Close()
-	if err := conn.Unreachable(target, netflow.HostUnreachable); !errors.Is(err, net.ErrClosed) {
-		t.Fatalf("Unreachable once closed = %v, want net.ErrClosed", err)
+	if err := conn.WriteICMPTo(netflow.Unreachable(netflow.HostUnreachable), target); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("WriteICMPTo once closed = %v, want net.ErrClosed", err)
 	}
-	if len(got) != 1 || got[0] != (sent{target, netflow.PortUnreachable}) {
-		t.Fatalf("SendUnreachable called with %v, want once with %v port", got, target)
+	if len(got) != 1 || got[0] != (sent{target, netflow.Unreachable(netflow.PortUnreachable)}) {
+		t.Fatalf("SendICMP called with %v, want once with %v unreachable (port)", got, target)
 	}
 }

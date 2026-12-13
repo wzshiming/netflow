@@ -1,6 +1,7 @@
 package icmp
 
 import (
+	"encoding/binary"
 	"errors"
 	"net"
 	"os"
@@ -10,13 +11,14 @@ import (
 )
 
 const (
-	// soEEOriginICMP and soEEOriginICMP6 are Linux's SO_EE_ORIGIN_ICMP and SO_EE_ORIGIN_ICMP6: a sock_extended_err of either tells an ICMP error, its type and code.
+	// soEEOriginLocal, soEEOriginICMP and soEEOriginICMP6 are Linux's SO_EE_ORIGIN_LOCAL, SO_EE_ORIGIN_ICMP and SO_EE_ORIGIN_ICMP6: a sock_extended_err of either of the last two tells an ICMP error, its type and code, and of the first an error of the machine itself.
+	soEEOriginLocal = 1
 	soEEOriginICMP  = 2
 	soEEOriginICMP6 = 3
 )
 
-// errorQueue has the kernel queue the ICMP errors about what conn, a datagram ICMP socket, sent, which it otherwise drops, as Linux delivers a datagram socket only its echo replies. It returns how the reader of conn takes them: once its read failed with the error the kernel reports of one, the func reads the queue and reports the Destination Unreachable errors in it.
-func errorQueue(conn net.PacketConn, ipv6 bool) (func(report func(netflow.UnreachableCode)) error, error) {
+// errorQueue has the kernel queue the ICMP errors about what conn, a datagram ICMP socket, sent, which it otherwise drops, as Linux delivers a datagram socket only its echo replies. It returns how the reader of conn takes them: once its read failed with the error the kernel reports of one, the func reads the queue and reports the errors in it that a [netflow.ICMPError] tells.
+func errorQueue(conn net.PacketConn, ipv6 bool) (func(report func(netflow.ICMPError)) error, error) {
 	sc, ok := conn.(syscall.Conn)
 	if !ok {
 		return nil, nil
@@ -36,11 +38,11 @@ func errorQueue(conn net.PacketConn, ipv6 bool) (func(report func(netflow.Unreac
 	if setErr != nil {
 		return nil, os.NewSyscallError("setsockopt", setErr)
 	}
-	return func(report func(netflow.UnreachableCode)) error { return readErrorQueue(rc, level, opt, report) }, nil
+	return func(report func(netflow.ICMPError)) error { return readErrorQueue(rc, level, opt, report) }, nil
 }
 
-// readErrorQueue reads every error queued on rc without waiting, and reports each Destination Unreachable one, a control message of level and opt.
-func readErrorQueue(rc syscall.RawConn, level, opt int, report func(netflow.UnreachableCode)) error {
+// readErrorQueue reads every error queued on rc without waiting, and reports each one a control message of level and opt tells that a netflow.ICMPError tells.
+func readErrorQueue(rc syscall.RawConn, level, opt int, report func(netflow.ICMPError)) error {
 	var (
 		payload [576]byte
 		oob     [256]byte
@@ -66,8 +68,8 @@ func readErrorQueue(rc syscall.RawConn, level, opt int, report func(netflow.Unre
 				if int(m.Header.Level) != level || int(m.Header.Type) != opt {
 					continue
 				}
-				if code, ok := extendedErrCode(m.Data); ok {
-					report(code)
+				if e, ok := extendedErr(m.Data); ok {
+					report(e)
 				}
 			}
 		}
@@ -78,19 +80,23 @@ func readErrorQueue(rc syscall.RawConn, level, opt int, report func(netflow.Unre
 	return readErr
 }
 
-// extendedErrCode returns the UnreachableCode of the struct sock_extended_err data, if it tells an ICMP or ICMPv6 Destination Unreachable error of a code that has one.
+// extendedErr returns the ICMPError the struct sock_extended_err data tells: an ICMP or ICMPv6 error, of its type and code, and of an MTU in ee_info for a Packet Too Big one, or an EMSGSIZE of the machine itself, of the MTU of its route in ee_info, for a request it could not send whole.
 //
-//	struct sock_extended_err { __u32 ee_errno; __u8 ee_origin; __u8 ee_type; __u8 ee_code; ... };
-func extendedErrCode(data []byte) (netflow.UnreachableCode, bool) {
-	if len(data) < 7 {
-		return 0, false
+//	struct sock_extended_err { __u32 ee_errno; __u8 ee_origin; __u8 ee_type; __u8 ee_code; __u8 ee_pad; __u32 ee_info; __u32 ee_data; };
+func extendedErr(data []byte) (netflow.ICMPError, bool) {
+	if len(data) < 12 {
+		return netflow.ICMPError{}, false
 	}
-	origin, kind, code := data[4], data[5], data[6]
-	switch {
-	case origin == soEEOriginICMP && kind == unreachable4:
-		return codeOf4(code)
-	case origin == soEEOriginICMP6 && kind == unreachable6:
-		return codeOf6(code)
+	errno, origin, kind, code, info := syscall.Errno(binary.NativeEndian.Uint32(data)), data[4], data[5], data[6], binary.NativeEndian.Uint32(data[8:])
+	switch origin {
+	case soEEOriginICMP:
+		return netflow.ParseICMPv4(kind, code, info)
+	case soEEOriginICMP6:
+		return netflow.ParseICMPv6(kind, code, info)
+	case soEEOriginLocal:
+		if errno == syscall.EMSGSIZE && info != 0 {
+			return netflow.PacketTooBig(info), true
+		}
 	}
-	return 0, false
+	return netflow.ICMPError{}, false
 }

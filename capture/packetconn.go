@@ -21,11 +21,11 @@ type PacketConn struct {
 	// WriteFrom sends b to Client as a datagram from src, unmapped; it is not
 	// called once the session is closed.
 	WriteFrom func(b []byte, src netip.AddrPort) (int, error)
-	// SendUnreachable, if not nil, sends Client a Destination Unreachable
-	// error of code, one of the constants of [netflow.UnreachableCode], as
-	// though a datagram it sent to target, unmapped, met it on its way; it
-	// is not called once the session is closed.
-	SendUnreachable func(target netip.AddrPort, code netflow.UnreachableCode) error
+	// SendICMP, if not nil, sends Client the ICMP error e, one the ICMP of
+	// the session can tell, as though a datagram it sent to target,
+	// unmapped, met it on its way; it is not called once the session is
+	// closed.
+	SendICMP func(e netflow.ICMPError, target netip.AddrPort) error
 }
 
 var _ netflow.UDPConn = (*PacketConn)(nil)
@@ -69,19 +69,20 @@ func (c *PacketConn) writeFrom(b []byte, src netip.AddrPort) (int, error) {
 func (c *PacketConn) LocalAddr() net.Addr  { return net.UDPAddrFromAddrPort(c.Target) }
 func (c *PacketConn) RemoteAddr() net.Addr { return net.UDPAddrFromAddrPort(c.Client) }
 
-// Unreachable sends the client an ICMP error of code with SendUnreachable, as
-// though a datagram it sent to target met it on its way. It fails with
-// [errors.ErrUnsupported] without SendUnreachable, and with [net.ErrClosed]
-// once the session is closed.
-func (c *PacketConn) Unreachable(target netip.AddrPort, code netflow.UnreachableCode) error {
-	if err := flowconn.CheckCode(code); err != nil {
+// WriteICMPTo sends the client the ICMP error e with SendICMP, as though a
+// datagram it sent to target met it on its way. It fails for an e the ICMP of
+// the session cannot tell, ICMPv6 for an IPv6 Client, with
+// [errors.ErrUnsupported] without SendICMP, and with [net.ErrClosed] once the
+// session is closed.
+func (c *PacketConn) WriteICMPTo(e netflow.ICMPError, target netip.AddrPort) error {
+	if err := flowconn.CheckICMP(e, c.Client.Addr().Unmap().Is6()); err != nil {
 		return err
 	}
-	if c.SendUnreachable == nil {
+	if c.SendICMP == nil {
 		return errors.ErrUnsupported
 	}
 	if c.Closed() {
 		return net.ErrClosed
 	}
-	return c.SendUnreachable(Unmap(target), code)
+	return c.SendICMP(e, Unmap(target))
 }

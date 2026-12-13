@@ -62,7 +62,7 @@ func TestTheRejectOfTheSniffedTCPFlowResetsItsConn(t *testing.T) {
 	}
 }
 
-func TestTheSniffedUDPFlowPassesItsUnreachableOn(t *testing.T) {
+func TestTheSniffedUDPFlowPassesItsWriteICMPToOn(t *testing.T) {
 	session := flowtest.NewSession(testClient, testTarget)
 	session.Send([]byte("not quic"), testTarget)
 	h := &Handler{Timeout: testWait, Handler: netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
@@ -76,13 +76,13 @@ func TestTheSniffedUDPFlowPassesItsUnreachableOn(t *testing.T) {
 			t.Errorf("AcceptUDP: %v", err)
 			return
 		}
-		if err := uc.Unreachable(testTarget, netflow.PortUnreachable); err != nil {
-			t.Errorf("Unreachable: %v", err)
+		if err := uc.WriteICMPTo(netflow.Unreachable(netflow.PortUnreachable), testTarget); err != nil {
+			t.Errorf("WriteICMPTo: %v", err)
 		}
 	})}
 	h.ServeFlow(t.Context(), flowtest.NewFlow("udp", testTarget, testClient, session))
-	want := []flowtest.Unreached{{Target: testTarget, Code: netflow.PortUnreachable}}
-	if got := session.Unreached(); len(got) != 1 || got[0] != want[0] {
+	want := []flowtest.SentICMP{{Target: testTarget, Err: netflow.Unreachable(netflow.PortUnreachable)}}
+	if got := session.ICMPErrors(); len(got) != 1 || got[0] != want[0] {
 		t.Fatalf("the session was sent %v, want %v", got, want)
 	}
 }

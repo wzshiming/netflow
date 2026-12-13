@@ -91,18 +91,18 @@ func TestFlowRecordsHowItWasRefused(t *testing.T) {
 	if !f.Dropped() || !f.Rejected() {
 		t.Fatalf("after Drop: Dropped %v, Rejected %v; want true, true", f.Dropped(), f.Rejected())
 	}
-	if _, ok := f.UnreachableCode(); ok {
-		t.Fatal("UnreachableCode() ok after Drop")
+	if _, ok := f.ICMPError(); ok {
+		t.Fatal("ICMPError() ok after Drop")
 	}
 
 	f, _ = testPipeFlow(t)
-	f.Unreachable(netflow.PortUnreachable)
+	f.RejectICMP(netflow.PacketTooBig(1400))
 	f.Drop()
-	if code, ok := f.UnreachableCode(); !ok || code != netflow.PortUnreachable || f.Dropped() {
-		t.Fatalf("after Unreachable and Drop: UnreachableCode %v, %v, Dropped %v; want port, true, false", code, ok, f.Dropped())
+	if e, ok := f.ICMPError(); !ok || e != netflow.PacketTooBig(1400) || f.Dropped() {
+		t.Fatalf("after RejectICMP and Drop: ICMPError %v, %v, Dropped %v; want packet too big (mtu 1400), true, false", e, ok, f.Dropped())
 	}
 	if got, err := f.Accept(); err == nil {
-		t.Fatalf("Accept() after Unreachable = %v, nil; want an error", got)
+		t.Fatalf("Accept() after RejectICMP = %v, nil; want an error", got)
 	}
 }
 
@@ -110,8 +110,8 @@ func TestFlowNotRefusedAfterAccept(t *testing.T) {
 	f, _ := testPipeFlow(t)
 	f.Accept()
 	f.Drop()
-	f.Unreachable(netflow.HostUnreachable)
-	if _, ok := f.UnreachableCode(); ok || f.Dropped() || f.Rejected() {
+	f.RejectICMP(netflow.Unreachable(netflow.HostUnreachable))
+	if _, ok := f.ICMPError(); ok || f.Dropped() || f.Rejected() {
 		t.Fatal("a flow accepted was recorded as refused")
 	}
 }
@@ -146,20 +146,22 @@ func TestFlowAcceptTCPGivesTheConnTheMethodsItLacks(t *testing.T) {
 	}
 }
 
-func TestSessionRecordsUnreachable(t *testing.T) {
+func TestSessionRecordsTheICMPErrorsItSends(t *testing.T) {
 	s := flowtest.NewSession(testClient, testTarget)
 	mapped := netip.AddrPortFrom(netip.AddrFrom16(testOther.Addr().As16()), testOther.Port())
-	if err := s.Unreachable(mapped, netflow.PortUnreachable); err != nil {
-		t.Fatalf("Unreachable: %v", err)
+	if err := s.WriteICMPTo(netflow.Unreachable(netflow.PortUnreachable), mapped); err != nil {
+		t.Fatalf("WriteICMPTo: %v", err)
 	}
-	if err := s.Unreachable(testTarget, 0); err == nil {
-		t.Fatal("Unreachable of an unknown code succeeded")
+	for _, e := range []netflow.ICMPError{{}, netflow.Unreachable(0), netflow.PacketTooBig(1 << 16)} {
+		if err := s.WriteICMPTo(e, testTarget); err == nil {
+			t.Errorf("WriteICMPTo of %v, which ICMP cannot tell, succeeded", e)
+		}
 	}
 	s.Close()
-	if err := s.Unreachable(testTarget, netflow.HostUnreachable); !errors.Is(err, net.ErrClosed) {
-		t.Fatalf("Unreachable once closed = %v, want net.ErrClosed", err)
+	if err := s.WriteICMPTo(netflow.Unreachable(netflow.HostUnreachable), testTarget); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("WriteICMPTo once closed = %v, want net.ErrClosed", err)
 	}
-	if got := s.Unreached(); len(got) != 1 || got[0] != (flowtest.Unreached{Target: testOther, Code: netflow.PortUnreachable}) {
-		t.Fatalf("Unreached() = %v, want [{%v port}]", got, testOther)
+	if got := s.ICMPErrors(); len(got) != 1 || got[0] != (flowtest.SentICMP{Target: testOther, Err: netflow.Unreachable(netflow.PortUnreachable)}) {
+		t.Fatalf("ICMPErrors() = %v, want [{%v unreachable (port)}]", got, testOther)
 	}
 }

@@ -184,19 +184,14 @@ func (f *logFlow) refused(how string) {
 
 // served returns f as the flow of its network it wraps, a netflow.TCPFlow, UDPFlow or ICMPFlow, whose accept counts the bytes of its conn and whose refusals are logged.
 func (f *logFlow) served() netflow.Flow {
-	switch f.Network() {
-	case "tcp":
-		if tf, ok := f.Flow.(netflow.TCPFlow); ok {
-			return logTCPFlow{f, tf}
-		}
-	case "udp":
-		if uf, ok := f.Flow.(netflow.UDPFlow); ok {
-			return logUDPFlow{f, uf}
-		}
-	case "icmp":
-		if icmpFlow, ok := f.Flow.(netflow.ICMPFlow); ok {
-			return logICMPFlow{f, icmpFlow}
-		}
+	if tf, ok := netflow.AsTCP(f.Flow); ok {
+		return logTCPFlow{f, tf}
+	}
+	if uf, ok := netflow.AsUDP(f.Flow); ok {
+		return logUDPFlow{f, uf}
+	}
+	if icmpFlow, ok := netflow.AsICMP(f.Flow); ok {
+		return logICMPFlow{f, icmpFlow}
 	}
 	return f
 }
@@ -236,18 +231,13 @@ func (f logTCPFlow) Drop() {
 	f.tcp.Drop()
 }
 
-// Unreachable refuses the flow with an ICMP error of code.
-func (f logTCPFlow) Unreachable(code netflow.UnreachableCode) {
-	f.unreachable(code, f.tcp.Unreachable)
-}
-
 // logUDPFlow is a logFlow of a netflow.UDPFlow.
 type logUDPFlow struct {
 	*logFlow
 	udp netflow.UDPFlow
 }
 
-// AcceptUDP returns the flow's conn counting its bytes and logging each further target the client sends to, passing its Unreachable on.
+// AcceptUDP returns the flow's conn counting its bytes and logging each further target the client sends to, passing its WriteICMPTo on.
 func (f logUDPFlow) AcceptUDP() (netflow.UDPConn, error) {
 	conn, err := f.udp.AcceptUDP()
 	if err != nil {
@@ -256,18 +246,13 @@ func (f logUDPFlow) AcceptUDP() (netflow.UDPConn, error) {
 	return f.countPackets(conn, conn), nil
 }
 
-// Unreachable refuses the flow with an ICMP error of code.
-func (f logUDPFlow) Unreachable(code netflow.UnreachableCode) {
-	f.unreachable(code, f.udp.Unreachable)
-}
-
 // logICMPFlow is a logFlow of a netflow.ICMPFlow.
 type logICMPFlow struct {
 	*logFlow
 	icmp netflow.ICMPFlow
 }
 
-// AcceptICMP returns the flow's conn counting its bytes, passing its Unreachable on.
+// AcceptICMP returns the flow's conn counting its bytes, passing its WriteICMP on.
 func (f logICMPFlow) AcceptICMP() (netflow.ICMPConn, error) {
 	conn, err := f.icmp.AcceptICMP()
 	if err != nil {
@@ -276,15 +261,11 @@ func (f logICMPFlow) AcceptICMP() (netflow.ICMPConn, error) {
 	return logICMPConn{f.count(conn), conn}, nil
 }
 
-// Unreachable refuses the flow with an ICMP error of code.
-func (f logICMPFlow) Unreachable(code netflow.UnreachableCode) {
-	f.unreachable(code, f.icmp.Unreachable)
-}
-
-// unreachable refuses the flow with refuse and code, as its Unreachable.
-func (f *logFlow) unreachable(code netflow.UnreachableCode, refuse func(netflow.UnreachableCode)) {
-	f.refused("unreachable (" + code.String() + ")")
-	refuse(code)
+// RejectICMP refuses the flow with the ICMP error e, as [netflow.RejectICMP]
+// does the flow it wraps, the flow of its network.
+func (f *logFlow) RejectICMP(e netflow.ICMPError) {
+	f.refused(e.Error())
+	netflow.RejectICMP(f.Flow, e)
 }
 
 // logICMPConn is the conn of an ICMP echo session counting its bytes.
@@ -293,9 +274,9 @@ type logICMPConn struct {
 	icmp netflow.ICMPConn
 }
 
-// Unreachable sends the client an ICMP error with the Unreachable of the conn it wraps.
-func (c logICMPConn) Unreachable(code netflow.UnreachableCode) error {
-	return c.icmp.Unreachable(code)
+// WriteICMP sends the client an ICMP error with the WriteICMP of the conn it wraps.
+func (c logICMPConn) WriteICMP(e netflow.ICMPError) error {
+	return c.icmp.WriteICMP(e)
 }
 
 // end logs how the flow ended, once its handler returned: one never accepted was refused as its handler refused it, or else rejected by what serves the flows.
@@ -394,10 +375,10 @@ func (c *logPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	return n, addr, err
 }
 
-// Unreachable sends the client an ICMP error with the Unreachable of the session it wraps, if it has one.
-func (c *logPacketConn) Unreachable(target netip.AddrPort, code netflow.UnreachableCode) error {
+// WriteICMPTo sends the client an ICMP error with the WriteICMPTo of the session it wraps, if it has one.
+func (c *logPacketConn) WriteICMPTo(e netflow.ICMPError, target netip.AddrPort) error {
 	if uc, ok := c.pc.(netflow.UDPConn); ok {
-		return uc.Unreachable(target, code)
+		return uc.WriteICMPTo(e, target)
 	}
 	return errors.ErrUnsupported
 }
