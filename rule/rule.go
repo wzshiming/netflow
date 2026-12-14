@@ -128,7 +128,7 @@ func (r Rule) matches(t Traffic, sets Sets) bool {
 	if !r.AnySource() && !inNetworks(r.Sources, r.SourceSets, sets, t.Src.Addr().Unmap()) {
 		return false
 	}
-	if !r.Protocol.Matches(t.Protocol) {
+	if !protocolMatches(r.Protocol, t.Protocol) {
 		return false
 	}
 	if r.AnyDestination() || (r.Local && t.Local) || matchesDomains(r.Domains, t.Domain) {
@@ -447,7 +447,7 @@ func (r Rule) covers(later Rule) bool {
 	if len(r.Sources) != 0 && (len(later.Sources) == 0 || !networksCover(r.Sources, later.Sources)) {
 		return false
 	}
-	if !r.Protocol.Matches(later.Protocol) {
+	if !protocolMatches(r.Protocol, later.Protocol) {
 		return false
 	}
 	if r.AnyDestination() {
@@ -530,7 +530,7 @@ func (r Rule) String() string {
 		parts = append(parts, r.Action.String())
 	}
 	// A protocol names its network, but that of both, Unknown, follows one.
-	if r.Network != r.Protocol.Network() {
+	if r.Network != networkOf(r.Protocol) {
 		parts = append(parts, string(r.Network))
 	}
 	if r.Protocol != AnyProtocol {
@@ -697,7 +697,7 @@ func (r *Rule) parseHead(head string) error {
 		r.Action, fields = action, fields[1:]
 	}
 	// A protocol of both networks, as Unknown, may follow one; another names its own.
-	ofBoth := func(field string) bool { return isProtocol(field) && Protocol(field).Network() == AnyNetwork }
+	ofBoth := func(field string) bool { return isProtocol(field) && networkOf(Protocol(field)) == AnyNetwork }
 	if len(fields) != 0 && isNetwork(fields[0]) {
 		r.Network, fields = Network(fields[0]), fields[1:]
 		if len(fields) != 0 && ofBoth(fields[0]) {
@@ -705,7 +705,7 @@ func (r *Rule) parseHead(head string) error {
 		}
 	} else if len(fields) != 0 && isProtocol(fields[0]) {
 		r.Protocol, fields = Protocol(fields[0]), fields[1:]
-		r.Network = r.Protocol.Network()
+		r.Network = networkOf(r.Protocol)
 	}
 	if len(fields) == 0 {
 		return nil
@@ -721,8 +721,8 @@ func (r *Rule) parseHead(head string) error {
 	case ofBoth(field):
 		return fmt.Errorf("the protocol %q comes after the network, not after the protocol %q", field, r.Protocol)
 	case isProtocol(field):
-		return fmt.Errorf("the protocol %q is of %s, which it names alone: %q", field, Protocol(field).Network(), field)
-	case isNetwork(field) && r.Protocol != AnyProtocol && r.Protocol.Network() == AnyNetwork:
+		return fmt.Errorf("the protocol %q is of %s, which it names alone: %q", field, networkOf(Protocol(field)), field)
+	case isNetwork(field) && r.Protocol != AnyProtocol && networkOf(r.Protocol) == AnyNetwork:
 		return fmt.Errorf("the network %q comes before the protocol %q: %q", field, r.Protocol, field+":"+string(r.Protocol))
 	case isNetwork(field):
 		return fmt.Errorf("the network %q comes once, after the action", field)

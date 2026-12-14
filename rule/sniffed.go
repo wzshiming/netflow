@@ -9,28 +9,28 @@ import (
 	"github.com/wzshiming/netflow/sniff/protocol"
 )
 
-// Protocol is the protocol of the traffic a Rule matches, which the capture tells by the first bytes or the first datagrams the client sends, see Traffic.Protocol: those of package sniff of netflow, which names them in package sniff/protocol.
-type Protocol string
+// Protocol is the protocol of the traffic a Rule matches, which the capture tells by the first bytes or the first datagrams the client sends, see Traffic.Protocol: one of package sniff/protocol of netflow, as package sniff tells them.
+type Protocol = protocol.Protocol
 
 const (
 	// AnyProtocol matches the traffic of every protocol, and the traffic whose protocol is not known.
 	AnyProtocol Protocol = ""
 	// Unknown is the protocol of the traffic the capture read and told none of the others by: a client that sends what none of them starts with, or nothing within the timeout, as that of a protocol whose server speaks first. It is of TCP and of UDP, and tells no domain.
-	Unknown = Protocol(protocol.Unknown)
+	Unknown = protocol.Unknown
 	// TLS is a TLS connection over TCP: its client sends a ClientHello first, as HTTPS does.
-	TLS = Protocol(protocol.TLS)
+	TLS = protocol.TLS
 	// HTTP is an HTTP/1 connection over TCP: its client sends a request first.
-	HTTP = Protocol(protocol.HTTP)
+	HTTP = protocol.HTTP
 	// HTTP2 is an HTTP/2 connection over TCP without TLS, its client sends the preface of HTTP/2 first.
-	HTTP2 = Protocol(protocol.HTTP2)
+	HTTP2 = protocol.HTTP2
 	// SSH is an SSH connection over TCP: its client sends its version first.
-	SSH = Protocol(protocol.SSH)
+	SSH = protocol.SSH
 	// SOCKS4 is a SOCKS4 connection over TCP: its client sends a request first.
-	SOCKS4 = Protocol(protocol.SOCKS4)
+	SOCKS4 = protocol.SOCKS4
 	// SOCKS5 is a SOCKS5 connection over TCP: its client sends a greeting first.
-	SOCKS5 = Protocol(protocol.SOCKS5)
+	SOCKS5 = protocol.SOCKS5
 	// QUIC is a QUIC connection over UDP: its client sends an Initial packet with a ClientHello first, as HTTP/3 does.
-	QUIC = Protocol(protocol.QUIC)
+	QUIC = protocol.QUIC
 )
 
 // protocols are the protocols a rule names, in the order the rules are written with: the network of their traffic, AnyNetwork for one of both, and whether the capture tells the domain of it.
@@ -52,8 +52,8 @@ type protocolInfo struct {
 	domain   bool
 }
 
-// info returns what protocols tell of p, and whether p is one of them.
-func (p Protocol) info() (protocolInfo, bool) {
+// infoOf returns what protocols tell of p, and whether p is one of them.
+func infoOf(p Protocol) (protocolInfo, bool) {
 	i := slices.IndexFunc(protocols, func(e protocolInfo) bool { return e.protocol == p })
 	if i < 0 {
 		return protocolInfo{}, false
@@ -61,14 +61,14 @@ func (p Protocol) info() (protocolInfo, bool) {
 	return protocols[i], true
 }
 
-// Network returns the network of the traffic of p: UDP for QUIC, TCP for the other protocols of one network, AnyNetwork for Unknown, which is of both, AnyProtocol and a protocol that is not one.
-func (p Protocol) Network() Network {
-	info, _ := p.info()
+// networkOf returns the network of the traffic of p: UDP for QUIC, TCP for the other protocols of one network, AnyNetwork for Unknown, which is of both, AnyProtocol and a protocol that is not one.
+func networkOf(p Protocol) Network {
+	info, _ := infoOf(p)
 	return info.network
 }
 
-// Matches reports whether p matches the traffic of protocol, see Traffic.Protocol.
-func (p Protocol) Matches(protocol Protocol) bool {
+// protocolMatches reports whether p, the Protocol of a rule, matches the traffic of protocol, see Traffic.Protocol.
+func protocolMatches(p, protocol Protocol) bool {
 	return p == AnyProtocol || p == protocol
 }
 
@@ -101,7 +101,7 @@ func (r Rule) checkProtocol() error {
 	if r.Protocol == AnyProtocol {
 		return nil
 	}
-	info, ok := r.Protocol.info()
+	info, ok := infoOf(r.Protocol)
 	if !ok {
 		return fmt.Errorf("the protocol %q is none of %s", r.Protocol, protocolList(false))
 	}
@@ -116,7 +116,7 @@ func (r Rule) checkDomains() error {
 	if len(r.Domains) == 0 || r.Protocol == AnyProtocol {
 		return nil
 	}
-	if info, ok := r.Protocol.info(); !ok || info.domain {
+	if info, ok := infoOf(r.Protocol); !ok || info.domain {
 		return nil
 	}
 	return fmt.Errorf("the protocol %q tells no domain, which a rule of it matches none of: the domain is found in %s alone", r.Protocol, protocolList(true))
@@ -135,7 +135,7 @@ func protocolList(domain bool) string {
 
 // isProtocol reports whether s is the name of a protocol of protocols.
 func isProtocol(s string) bool {
-	_, ok := Protocol(s).info()
+	_, ok := infoOf(Protocol(s))
 	return ok
 }
 

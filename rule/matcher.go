@@ -105,7 +105,7 @@ func (m *Matcher) match(i int, t Traffic) match {
 		}
 		return unmatched
 	}
-	if r.Protocol.Matches(t.Protocol) && (addr || matchesDomains(r.Domains, t.Domain)) {
+	if protocolMatches(r.Protocol, t.Protocol) && (addr || matchesDomains(r.Domains, t.Domain)) {
 		return matched
 	}
 	return unmatched
@@ -132,7 +132,7 @@ func (m *Matcher) OfPort(t Traffic) (r Rule, ok, sniff bool) {
 		if !sniffed && r.Sniffs() {
 			return Rule{}, false, true
 		}
-		if !r.Protocol.Matches(t.Protocol) {
+		if !protocolMatches(r.Protocol, t.Protocol) {
 			continue
 		}
 		sure := m.any[i] || matchesDomains(r.Domains, t.Domain)
