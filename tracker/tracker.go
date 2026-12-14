@@ -8,9 +8,11 @@ package tracker
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"sync"
+	"syscall"
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/internal/addrport"
@@ -131,6 +133,9 @@ func (c *trackedConn) Close() error {
 	return c.Conn.Close()
 }
 
+// trackedPacketConn is a tracked packet conn, which passes all but its Close on
+// to the conn it wraps. It gives the raw conn of that one too, so that a reader
+// can wait for its next datagram without holding a buffer.
 type trackedPacketConn struct {
 	net.PacketConn
 	t *Tracker
@@ -139,4 +144,13 @@ type trackedPacketConn struct {
 func (c *trackedPacketConn) Close() error {
 	c.t.remove(c)
 	return c.PacketConn.Close()
+}
+
+// SyscallConn returns the raw conn of the conn c wraps, or
+// [errors.ErrUnsupported] if it has none.
+func (c *trackedPacketConn) SyscallConn() (syscall.RawConn, error) {
+	if sc, ok := c.PacketConn.(syscall.Conn); ok {
+		return sc.SyscallConn()
+	}
+	return nil, errors.ErrUnsupported
 }

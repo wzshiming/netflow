@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"testing"
+
+	"github.com/wzshiming/netflow/internal/datagram"
 )
 
 // testNet dials TCP and listens UDP on loopback, whatever address it is asked for, keeping the family.
@@ -219,5 +221,17 @@ func TestCloseNetworkClosesTheConnsOfItsNetworkAlone(t *testing.T) {
 	}
 	if n, err := tr.CloseNetwork("ip4"); n != 1 || err != nil || v4.closed != 1 {
 		t.Fatalf("CloseNetwork(ip4) = %d, %v, closing the IPv4 conn %d times; want 1, nil and once", n, err, v4.closed)
+	}
+}
+
+func TestTrackedPacketConnCanBeWaitedOn(t *testing.T) {
+	var tr Tracker
+	pc, err := tr.ListenPacket(nil)(t.Context(), "udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	if datagram.Waiter(pc) == nil {
+		t.Error("a reader cannot wait on a tracked UDP socket, so it holds a buffer while idle")
 	}
 }
