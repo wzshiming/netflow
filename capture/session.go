@@ -111,8 +111,11 @@ func (s *Session) Next() (Datagram, error) {
 		return Datagram{}, net.ErrClosed
 	default:
 	}
+	// The channel of a deadline that has not passed is that of every later
+	// deadline set until one passes, so it is taken once.
+	passed := s.readDeadline.Wait()
 	select {
-	case <-s.readDeadline.Wait():
+	case <-passed:
 		return Datagram{}, os.ErrDeadlineExceeded
 	default:
 	}
@@ -121,7 +124,7 @@ func (s *Session) Next() (Datagram, error) {
 		return d, nil
 	case <-s.closed:
 		return Datagram{}, net.ErrClosed
-	case <-s.readDeadline.Wait():
+	case <-passed:
 		return Datagram{}, os.ErrDeadlineExceeded
 	}
 }
