@@ -1,6 +1,9 @@
 package flowconn
 
 import (
+	"errors"
+	"io"
+	"net"
 	"testing"
 
 	"github.com/wzshiming/netflow"
@@ -24,5 +27,29 @@ func TestCheckICMP(t *testing.T) {
 		if err := CheckICMP(tt.e, true); (err == nil) != tt.ipv6 {
 			t.Errorf("CheckICMP(%v, IPv6) = %v, want ok %v", tt.e, err, tt.ipv6)
 		}
+	}
+}
+
+func TestAcceptUDPClosesAConnThatIsNoPacketConn(t *testing.T) {
+	c, peer := net.Pipe()
+	defer peer.Close()
+	if _, err := AcceptUDP(c, nil); err == nil {
+		t.Fatal("AcceptUDP of a pipe succeeded")
+	}
+	if _, err := c.Write([]byte{0}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("Write after the failed AcceptUDP = %v, want io.ErrClosedPipe", err)
+	}
+}
+
+func TestAcceptPassesTheErrorOn(t *testing.T) {
+	want := errors.New("refused")
+	if _, err := AcceptTCP(nil, want); err != want {
+		t.Errorf("AcceptTCP = %v, want %v", err, want)
+	}
+	if _, err := AcceptUDP(nil, want); err != want {
+		t.Errorf("AcceptUDP = %v, want %v", err, want)
+	}
+	if _, err := AcceptICMP(nil, want); err != want {
+		t.Errorf("AcceptICMP = %v, want %v", err, want)
 	}
 }

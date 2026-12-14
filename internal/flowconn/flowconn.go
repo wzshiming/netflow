@@ -73,6 +73,39 @@ func (c icmpConn) RelayConn() net.Conn { return c.Conn }
 
 func (icmpConn) WriteICMP(netflow.ICMPError) error { return errors.ErrUnsupported }
 
+// AcceptTCP returns the conn an accept returned, c, as [TCP] does, or the
+// error err of the accept, so that an AcceptTCP is
+//
+//	return flowconn.AcceptTCP(accept())
+func AcceptTCP(c net.Conn, err error) (netflow.TCPConn, error) {
+	if err != nil {
+		return nil, err
+	}
+	return TCP(c), nil
+}
+
+// AcceptUDP returns c as [UDP] does, or err, see [AcceptTCP]. It closes a c
+// that is no [net.PacketConn].
+func AcceptUDP(c net.Conn, err error) (netflow.UDPConn, error) {
+	if err != nil {
+		return nil, err
+	}
+	u, err := UDP(c)
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	return u, nil
+}
+
+// AcceptICMP returns c as [ICMP] does, or err, see [AcceptTCP].
+func AcceptICMP(c net.Conn, err error) (netflow.ICMPConn, error) {
+	if err != nil {
+		return nil, err
+	}
+	return ICMP(c), nil
+}
+
 // CheckICMP returns an error for an e that the ICMP of a session cannot tell,
 // ICMPv6 for an IPv6 one, as a WriteICMP or WriteICMPTo does.
 func CheckICMP(e netflow.ICMPError, ipv6 bool) error {

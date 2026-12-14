@@ -108,42 +108,19 @@ func (f *flow) Accept() (net.Conn, error) {
 type tcpFlow struct{ *flow }
 
 // AcceptTCP returns the conn as Accept does, as a [netflow.TCPConn].
-func (f tcpFlow) AcceptTCP() (netflow.TCPConn, error) {
-	conn, err := f.Accept()
-	if err != nil {
-		return nil, err
-	}
-	return flowconn.TCP(conn), nil
-}
+func (f tcpFlow) AcceptTCP() (netflow.TCPConn, error) { return flowconn.AcceptTCP(f.Accept()) }
 
 type udpFlow struct{ *flow }
 
 // AcceptUDP returns the conn as Accept does, as a [netflow.UDPConn]: that of
 // a [*Session] is the session. It closes a conn that is no [net.PacketConn]
 // and fails, as a capture does.
-func (f udpFlow) AcceptUDP() (netflow.UDPConn, error) {
-	conn, err := f.Accept()
-	if err != nil {
-		return nil, err
-	}
-	u, err := flowconn.UDP(conn)
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	return u, nil
-}
+func (f udpFlow) AcceptUDP() (netflow.UDPConn, error) { return flowconn.AcceptUDP(f.Accept()) }
 
 type icmpFlow struct{ *flow }
 
 // AcceptICMP returns the conn as Accept does, as a [netflow.ICMPConn].
-func (f icmpFlow) AcceptICMP() (netflow.ICMPConn, error) {
-	conn, err := f.Accept()
-	if err != nil {
-		return nil, err
-	}
-	return flowconn.ICMP(conn), nil
-}
+func (f icmpFlow) AcceptICMP() (netflow.ICMPConn, error) { return flowconn.AcceptICMP(f.Accept()) }
 
 // Reject records that the flow was refused. After Accept, or once the flow
 // was refused, it does nothing.

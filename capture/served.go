@@ -59,35 +59,12 @@ type tcpFlow struct{ served }
 
 func (v tcpFlow) Drop() { v.f.drop() }
 
-func (v tcpFlow) AcceptTCP() (netflow.TCPConn, error) {
-	conn, err := v.f.accept()
-	if err != nil {
-		return nil, err
-	}
-	return flowconn.TCP(conn), nil
-}
+func (v tcpFlow) AcceptTCP() (netflow.TCPConn, error) { return flowconn.AcceptTCP(v.f.accept()) }
 
 type udpFlow struct{ served }
 
-func (v udpFlow) AcceptUDP() (netflow.UDPConn, error) {
-	conn, err := v.f.accept()
-	if err != nil {
-		return nil, err
-	}
-	u, err := flowconn.UDP(conn)
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	return u, nil
-}
+func (v udpFlow) AcceptUDP() (netflow.UDPConn, error) { return flowconn.AcceptUDP(v.f.accept()) }
 
 type icmpFlow struct{ served }
 
-func (v icmpFlow) AcceptICMP() (netflow.ICMPConn, error) {
-	conn, err := v.f.accept()
-	if err != nil {
-		return nil, err
-	}
-	return flowconn.ICMP(conn), nil
-}
+func (v icmpFlow) AcceptICMP() (netflow.ICMPConn, error) { return flowconn.AcceptICMP(v.f.accept()) }
