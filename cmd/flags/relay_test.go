@@ -1,4 +1,4 @@
-package relay_test
+package flags_test
 
 import (
 	"flag"
@@ -7,15 +7,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wzshiming/netflow/cmd/flags"
 	"github.com/wzshiming/netflow/relay"
 )
 
-func TestRegisterFlags(t *testing.T) {
+func TestRelay(t *testing.T) {
 	parse := func(icmp bool, args ...string) (relay.Config, error) {
 		c := relay.Config{ICMP: icmp}
 		fs := flag.NewFlagSet("test", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
-		c.RegisterFlags(fs)
+		flags.Relay(fs, &c)
 		return c, fs.Parse(args)
 	}
 	c, err := parse(false)

@@ -13,7 +13,8 @@
 //	dial, listen := cfg.Track(ctx, dialer.DialContext, listenConfig.ListenPacket)
 //	serve(ctx, cfg.Handler(dial, listen))
 //
-// [Config.RegisterFlags] fills a Config in from command-line flags.
+// Package github.com/wzshiming/netflow/cmd/flags fills a Config in from
+// command-line flags.
 package relay
 
 import (

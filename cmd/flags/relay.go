@@ -1,4 +1,6 @@
-package relay
+// Package flags defines the command-line flags the commands built on netflow
+// share, as tproxy and tun, so that each flag reads and works the same in all.
+package flags
 
 import (
 	"errors"
@@ -6,10 +8,12 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+
+	"github.com/wzshiming/netflow/relay"
 )
 
-// RegisterFlags defines on fs the flags that fill in c, each named after
-// what it sets: -dns, -dns-idle, -dns-cache-size, -dns-stale,
+// Relay defines on fs the flags that fill in the relay.Config c, each named
+// after what it sets: -dns, -dns-idle, -dns-cache-size, -dns-stale,
 // -dns-failed-for, -dns-filter-ipv4, -dns-filter-ipv6, -sniff,
 // -sniff-timeout, -tcp-half-close-idle, -udp-idle, -icmp-idle, -ready-port
 // and -reset-on-change. It defines -icmp-idle only when c.ICMP is set, so a
@@ -18,7 +22,7 @@ import (
 //
 // A program may change the usage of a flag after, through fs.Lookup, to tell
 // what it does there besides.
-func (c *Config) RegisterFlags(fs *flag.FlagSet) {
+func Relay(fs *flag.FlagSet, c *relay.Config) {
 	fs.Func("dns", "host:port of a DNS server mirrored, over TCP, for every DNS query to port 53, repeatable: a later one is asked when the earlier ones fail (default the server the query is addressed to)", func(v string) error {
 		if err := checkHostPort(v); err != nil {
 			return err
