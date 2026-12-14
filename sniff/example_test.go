@@ -19,7 +19,7 @@ import (
 // byte.
 func ExampleHandler() {
 	domains := netflow.NewDomainMux()
-	domains.HandleFunc("example.com", func(ctx context.Context, f netflow.Flow) {
+	domains.HandleFunc("*.example.com", func(ctx context.Context, f netflow.Flow) {
 		conn, err := netflow.Accept(f)
 		if err != nil {
 			return

@@ -173,9 +173,12 @@ func ExampleDomainMux() {
 		})
 	}
 
+	// example.com and the domains under it are two patterns, of one handler.
+	site := named("example.com")
 	domains := netflow.NewDomainMux()
-	domains.Handle("example.com", named("example.com"))
-	domains.Handle("api.example.com", named("api.example.com"))
+	domains.Handle("example.com", site)
+	domains.Handle("*.example.com", site)
+	domains.Handle("*.api.example.com", named("api"))
 	domains.Handle("", named("any"))
 
 	client, target := netip.MustParseAddrPort("192.168.1.2:40000"), netip.MustParseAddrPort("93.184.216.34:443")
@@ -187,7 +190,7 @@ func ExampleDomainMux() {
 	// Output:
 	// "example.com": example.com
 	// "www.example.com": example.com
-	// "v1.api.example.com": api.example.com
+	// "v1.api.example.com": api
 	// "example.org": any
 	// "": any
 }

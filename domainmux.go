@@ -3,6 +3,7 @@ package netflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -27,12 +28,21 @@ import (
 //
 // A pattern is one of
 //
-//	""             any flow, whether it has a domain or not
-//	example.com    the domain example.com and every domain under it
+//	""               any flow, whether it has a domain or not
+//	example.com      the domain example.com alone
+//	*.example.com    every domain under example.com
+//	*                every domain
 //
-// A domain is matched without regard to case or to a trailing dot, and the
-// pattern of the most labels that matches wins: a flow to api.example.com goes
-// to the pattern "api.example.com" before "example.com", and to "" only if no
+// as the rules of package rule write the domains they match: labels of
+// lower-case letters, digits, "-" and "_", and "*", which matches any
+// characters, dots included. A domain and those under it are two patterns,
+// "example.com" and "*.example.com", which may have the same handler.
+//
+// A domain is matched without regard to case or to a trailing dot. A pattern
+// without "*" that is the domain wins; else, of the patterns with "*" that
+// match it, the one with the most characters other than "*" does, the first
+// registered of those with as many: a flow to v1.api.example.com goes to the
+// pattern "*.api.example.com" before "*.example.com", and to "" only if no
 // other pattern matches. A flow without a domain goes to "".
 //
 // A DomainMux is a [Handler], so one can serve a pattern of a [ServeMux], and a
@@ -42,10 +52,20 @@ import (
 // The zero value is a DomainMux with no patterns, ready to use. A DomainMux
 // must not be copied after first use.
 type DomainMux struct {
-	mu       sync.RWMutex
+	mu sync.RWMutex
+	// handlers are the handlers of the patterns without "*", by domain.
 	handlers map[string]Handler
+	// wild are the patterns with "*", the one of the most characters other
+	// than "*" first, and of those with as many the first registered.
+	wild []wildPattern
 	// any is the handler of the pattern "", nil if none.
 	any Handler
+}
+
+// wildPattern is a pattern with "*" and its handler.
+type wildPattern struct {
+	pattern string
+	h       Handler
 }
 
 // NewDomainMux allocates and returns a new [DomainMux], which rejects every
@@ -70,41 +90,40 @@ func (m *DomainMux) Handle(pattern string, h Handler) {
 	if h == nil {
 		panic(fmt.Sprintf("netflow: DomainMux.Handle of a nil handler for %q", pattern))
 	}
-	domain, err := parseDomainPattern(pattern)
-	if err != nil {
-		panic(fmt.Sprintf("netflow: DomainMux.Handle of pattern %q: %v", pattern, err))
+	if pattern != "" {
+		if err := domainname.CheckPattern(pattern); err != nil {
+			panic(fmt.Sprintf("netflow: DomainMux.Handle of pattern %q: %v", pattern, err))
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if domain == "" {
+	switch {
+	case pattern == "":
 		if m.any != nil {
-			panic(fmt.Sprintf("netflow: DomainMux.Handle of pattern %q registered twice", pattern))
+			panic(`netflow: DomainMux.Handle of pattern "" registered twice`)
 		}
 		m.any = h
-		return
+	case strings.Contains(pattern, "*"):
+		if slices.ContainsFunc(m.wild, func(w wildPattern) bool { return w.pattern == pattern }) {
+			panic(fmt.Sprintf("netflow: DomainMux.Handle of pattern %q registered twice", pattern))
+		}
+		// After the patterns of as many characters other than "*" or more.
+		i := slices.IndexFunc(m.wild, func(w wildPattern) bool {
+			return domainname.Literal(w.pattern) < domainname.Literal(pattern)
+		})
+		if i < 0 {
+			i = len(m.wild)
+		}
+		m.wild = slices.Insert(m.wild, i, wildPattern{pattern, h})
+	default:
+		if _, ok := m.handlers[pattern]; ok {
+			panic(fmt.Sprintf("netflow: DomainMux.Handle of pattern %q registered twice", pattern))
+		}
+		if m.handlers == nil {
+			m.handlers = make(map[string]Handler)
+		}
+		m.handlers[pattern] = h
 	}
-	if _, ok := m.handlers[domain]; ok {
-		panic(fmt.Sprintf("netflow: DomainMux.Handle of pattern %q registered twice", pattern))
-	}
-	if m.handlers == nil {
-		m.handlers = make(map[string]Handler)
-	}
-	m.handlers[domain] = h
-}
-
-// parseDomainPattern returns the domain of pattern in the form a flow's domain is looked up in, "" for any.
-func parseDomainPattern(pattern string) (string, error) {
-	if pattern == "" {
-		return "", nil
-	}
-	domain := domainname.Normalize(pattern)
-	if domain == "" {
-		return "", fmt.Errorf("empty domain")
-	}
-	if err := domainname.Check(domain); err != nil {
-		return "", err
-	}
-	return domain, nil
 }
 
 // ServeFlow dispatches f to the handler whose pattern matches the domain ctx
@@ -117,20 +136,22 @@ func (m *DomainMux) ServeFlow(ctx context.Context, f Flow) {
 	f.Reject()
 }
 
-// handler returns the handler of the pattern of the most labels that matches domain, else that of "".
+// handler returns the handler of the pattern that matches domain, see
+// DomainMux, else that of "".
 func (m *DomainMux) handler(domain string) Handler {
 	domain = domainname.Normalize(domain)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	for domain != "" {
-		if h, ok := m.handlers[domain]; ok {
-			return h
+	if domain == "" {
+		return m.any
+	}
+	if h, ok := m.handlers[domain]; ok {
+		return h
+	}
+	for _, w := range m.wild {
+		if domainname.Match(w.pattern, domain) {
+			return w.h
 		}
-		_, parent, found := strings.Cut(domain, ".")
-		if !found {
-			break
-		}
-		domain = parent
 	}
 	return m.any
 }

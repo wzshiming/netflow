@@ -23,3 +23,11 @@ func TestNormalize(t *testing.T) {
 		t.Errorf("Normalize = %q, want example.com", got)
 	}
 }
+
+func TestLiteral(t *testing.T) {
+	for pattern, want := range map[string]int{"*": 0, "*.example.com": 12, "cdn*.example.net": 15, "example.com": 11} {
+		if got := Literal(pattern); got != want {
+			t.Errorf("Literal(%q) = %d, want %d", pattern, got, want)
+		}
+	}
+}

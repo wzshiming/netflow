@@ -2,10 +2,10 @@ package rule
 
 import (
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 
+	"github.com/wzshiming/netflow/internal/domainname"
 	"github.com/wzshiming/netflow/sniff/protocol"
 )
 
@@ -150,44 +150,11 @@ func looksLikeDomain(item string) bool {
 
 // CheckDomain reports why pattern is not a domain a rule matches: labels joined by ".", of lower-case letters, digits, "-", "_" and "*", which matches any characters, dots included, the last label not a number.
 // "example.com" matches that domain alone, "*.example.com" every domain under it, and "*.example.com" with "example.com" both; "localhost" and "nas" are domains of one label, and "*" matches every domain.
-func CheckDomain(pattern string) error {
-	switch {
-	case strings.HasSuffix(pattern, "."):
-		return fmt.Errorf("%q ends with a dot, which a domain is written without: %q", pattern, strings.TrimRight(pattern, "."))
-	case strings.HasPrefix(pattern, "."):
-		return fmt.Errorf("%q starts with a dot: write %q for the domains under %s, and %q for itself", pattern, "*"+pattern, pattern[1:], pattern[1:])
-	case len(pattern) > 253:
-		return fmt.Errorf("%q is longer than 253 characters, which no domain is", pattern)
-	}
-	labels := strings.Split(pattern, ".")
-	for _, label := range labels {
-		switch {
-		case label == "":
-			return fmt.Errorf("%q has an empty label", pattern)
-		case len(label) > 63:
-			return fmt.Errorf("%q has a label longer than 63 characters, which no domain has", pattern)
-		}
-		if i := strings.IndexFunc(label, func(c rune) bool {
-			return !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '-' || c == '_' || c == '*')
-		}); i >= 0 {
-			hint := ""
-			if lower := strings.ToLower(pattern); lower != pattern && CheckDomain(lower) == nil {
-				hint = fmt.Sprintf(": a domain is matched in lower case, %q", lower)
-			}
-			return fmt.Errorf("%q has %q, a domain is made of lower-case letters, digits, \"-\", \"_\" and \"*\", which matches any characters%s", pattern, label[i:i+1], hint)
-		}
-	}
-	if isDigits(labels[len(labels)-1]) {
-		return fmt.Errorf("%q ends with a number, which no domain does", pattern)
-	}
-	return nil
-}
+// The patterns of a netflow.DomainMux are the same.
+func CheckDomain(pattern string) error { return domainname.CheckPattern(pattern) }
 
-// matchesDomain reports whether domain, in lower case without a trailing dot, is matched by pattern, whose "*" matches any characters, dots included: that of path.Match, as no domain has a "/", nor a pattern any other character path.Match reads, see CheckDomain.
-func matchesDomain(pattern, domain string) bool {
-	ok, _ := path.Match(pattern, domain)
-	return ok
-}
+// matchesDomain reports whether domain, in lower case without a trailing dot, is matched by pattern, see CheckDomain.
+func matchesDomain(pattern, domain string) bool { return domainname.Match(pattern, domain) }
 
 // matchesDomains reports whether domain is matched by one of patterns; no domain is matched by none.
 func matchesDomains(patterns []string, domain string) bool {
