@@ -14,7 +14,6 @@ package capture
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -29,10 +28,10 @@ import (
 var (
 	// ErrAccepted is the error of an accept of a served flow after the flow
 	// was accepted.
-	ErrAccepted = errors.New("netflow: flow already accepted")
+	ErrAccepted = flowconn.ErrAccepted
 	// ErrRejected is the error of an accept of a served flow after the flow
 	// was refused.
-	ErrRejected = errors.New("netflow: flow already rejected")
+	ErrRejected = flowconn.ErrRejected
 )
 
 // Flow is a flow whose capture supplies how it is accepted and how it is

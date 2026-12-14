@@ -530,38 +530,6 @@ func TestPacketConnWriteICMPTo(t *testing.T) {
 	}
 }
 
-func TestAccepted(t *testing.T) {
-	outer, _, _, _ := testFlow()
-	conn, peer := net.Pipe()
-	defer peer.Close()
-	var rejects atomic.Int32
-	f := Accepted(outer.Served(), conn, func() { rejects.Add(1) })
-	if f.Network() != "tcp" || f.Target() != target || f.Client() != client {
-		t.Fatalf("flow = %s %s -> %s, want tcp %s -> %s", f.Network(), f.Client(), f.Target(), client, target)
-	}
-	got, err := netflow.Accept(f)
-	if err != nil || got != conn {
-		t.Fatalf("Accept = %v, %v; want the conn", got, err)
-	}
-	f.Reject()
-	if rejects.Load() != 0 {
-		t.Fatal("Reject after Accept called reject")
-	}
-
-	f = Accepted(outer.Served(), conn, func() { rejects.Add(1) })
-	tf, ok := netflow.AsTCP(f)
-	if !ok {
-		t.Fatalf("Accepted of a tcp flow is %T, no TCPFlow", f)
-	}
-	tf.Drop()
-	if rejects.Load() != 1 {
-		t.Fatalf("Drop called reject %d times, want 1", rejects.Load())
-	}
-	if _, err := tf.AcceptTCP(); !errors.Is(err, ErrRejected) {
-		t.Fatalf("AcceptTCP after Drop = %v, want ErrRejected", err)
-	}
-}
-
 func TestSessionWaitRead(t *testing.T) {
 	s := NewSession(4)
 	waited := make(chan error, 1)

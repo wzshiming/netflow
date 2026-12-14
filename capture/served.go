@@ -32,15 +32,6 @@ func (f *Flow) Served() netflow.Flow {
 	return v
 }
 
-// Accepted returns the flow a handler serves f on once it accepted f, with
-// conn: as package sniff serves what it sniffed and handler/tls the TLS
-// connection. It is the flow of the network of f, of its target and client,
-// whose accept hands out conn and whose refusals call reject, f being
-// accepted already.
-func Accepted(f netflow.Flow, conn net.Conn, reject func()) netflow.Flow {
-	return NewFlow(f.Network(), f.Target(), f.Client(), func() (net.Conn, error) { return conn, nil }, Refuse{Reject: reject}).Served()
-}
-
 // served is a Flow as a handler is served it.
 type served struct{ f *Flow }
 
