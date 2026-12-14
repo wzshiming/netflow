@@ -1,6 +1,6 @@
-// Package connwrap provides what the conns of package flowlog and of package
-// tracker share: the dial and listen functions for nil, and a wrapper of a
-// conn that keeps the methods a relay looks for.
+// Package connwrap provides what the packages that wrap or dial conns share:
+// the dial and listen functions for nil, a wrapper of a conn that keeps the
+// methods a relay looks for, and the reset of a conn through its wrappers.
 package connwrap
 
 import (
