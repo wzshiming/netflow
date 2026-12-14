@@ -1,5 +1,6 @@
 // Package flags defines the command-line flags the commands built on netflow
-// share, as tproxy and tun, so that each flag reads and works the same in all.
+// share, as tproxy and tun, and the kinds of flag they share, so that each
+// flag reads and works the same in all.
 package flags
 
 import (
