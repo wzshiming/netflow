@@ -42,7 +42,7 @@ func (n Network) Matches(network Network) bool {
 type Action int
 
 const (
-	// Capture redirects the traffic to the capture, which hands it to the handler.
+	// Capture hands the traffic to the handler of the capture.
 	Capture Action = iota
 	// Pass lets the traffic reach its destination.
 	Pass
@@ -556,7 +556,7 @@ func withPorts(networks, ports []string) string {
 // A domain is written as a network is, with its port after ":", "example.com:443", and the rule matches the traffic to one of its networks or to one of its domains.
 //
 // The protocol and the domain of a flow are found in what its client sends first: the first bytes of a TCP connection tell its protocol, and the domain is the server name of the ClientHello of TLS or of QUIC, or the Host of an HTTP/1 request; nothing tells the domain of another protocol, which a rule of domains does not match by its domains, and a rule of another protocol has no domains.
-// The backends match addresses and ports alone: they capture the traffic a rule of a protocol or of domains might match, every destination of its ports for a rule of domains, and the capture accepts it and reads what its client sends first, before it decides by the rules. What the rules let through is then relayed to its destination by the capture itself; what they reject is reset, or closed for UDP. A rule that lets the traffic of a protocol or of domains through captures nothing in its turn.
+// A capture accepts the flow a rule of a protocol or of domains might match and reads what its client sends first, before it decides by the rules, see Handler: what they let through is then relayed to its destination, what they reject is reset, or closed for UDP.
 // A protocol whose server speaks first, such as SMTP, is told unknown once the timeout of the capture passes.
 //
 // An IPv6 address is written without brackets but before a port and without a zone, an IPv4 one as IPv4, never mapped into IPv6, and a network has no bits set past its length. A network or a set written twice is once, and the ports are kept in the simplest form, "80,81" as "80..81".

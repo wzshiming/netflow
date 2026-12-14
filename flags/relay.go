@@ -8,9 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/wzshiming/netflow/relay"
+	"github.com/wzshiming/netflow/rule"
 )
 
 // Relay defines on fs the flags that fill in the relay.Config c, each named
@@ -69,4 +72,33 @@ func checkHostPort(v string) error {
 		return fmt.Errorf("port %q is not a number from 1 to 65535", port)
 	}
 	return nil
+}
+
+// CheckDNS reports a flag of fs named after dns, a -dns flag of Relay, that
+// was set while no rule of rules captures the DNS queries over UDP, those to
+// port 53: the flags apply to the queries the rules capture, and would change
+// nothing. example, unless empty, ends the error, such as
+// "-rule 'udp->53' -rule default".
+func CheckDNS(fs *flag.FlagSet, rules []rule.Rule, example string) error {
+	var set []string
+	fs.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "dns") {
+			set = append(set, "-"+f.Name)
+		}
+	})
+	if len(set) == 0 {
+		return nil
+	}
+	captures := slices.ContainsFunc(rules, func(r rule.Rule) bool {
+		return r.Action == rule.Capture && r.Network.Matches(rule.UDP) &&
+			(len(r.Ports) == 0 || slices.ContainsFunc(r.Ports, func(p rule.PortRange) bool { return p.Contains(53) }))
+	})
+	if captures {
+		return nil
+	}
+	err := fmt.Sprintf("%s apply to the DNS queries the rules capture, and no rule captures those over UDP: add -rule 'udp->53' before the others", strings.Join(set, ", "))
+	if example != "" {
+		err += ", such as " + example
+	}
+	return errors.New(err)
 }
