@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"github.com/wzshiming/netflow/internal/domainname"
 )
 
 // DomainMux is a flow multiplexer by domain name. It dispatches each flow by
@@ -95,29 +97,14 @@ func parseDomainPattern(pattern string) (string, error) {
 	if pattern == "" {
 		return "", nil
 	}
-	domain := normalizeDomain(pattern)
+	domain := domainname.Normalize(pattern)
 	if domain == "" {
 		return "", fmt.Errorf("empty domain")
 	}
-	for label := range strings.SplitSeq(domain, ".") {
-		if label == "" {
-			return "", fmt.Errorf("empty label")
-		}
-		if len(label) > 63 {
-			return "", fmt.Errorf("label %q longer than 63 bytes", label)
-		}
-		for _, c := range []byte(label) {
-			if !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '-' || c == '_') {
-				return "", fmt.Errorf("label %q has byte %q, want letters, digits, '-' and '_'", label, c)
-			}
-		}
+	if err := domainname.Check(domain); err != nil {
+		return "", err
 	}
 	return domain, nil
-}
-
-// normalizeDomain returns domain in lower case without a trailing dot.
-func normalizeDomain(domain string) string {
-	return strings.ToLower(strings.TrimSuffix(domain, "."))
 }
 
 // ServeFlow dispatches f to the handler whose pattern matches the domain ctx
@@ -132,7 +119,7 @@ func (m *DomainMux) ServeFlow(ctx context.Context, f Flow) {
 
 // handler returns the handler of the pattern of the most labels that matches domain, else that of "".
 func (m *DomainMux) handler(domain string) Handler {
-	domain = normalizeDomain(domain)
+	domain = domainname.Normalize(domain)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for domain != "" {
