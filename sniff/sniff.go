@@ -214,7 +214,7 @@ func sniffTCP(conn net.Conn) (Protocol, string, net.Conn) {
 	if p, ok := h.(*tcpProtocol); ok && err == nil {
 		protocol = p.protocol
 		if p.host != nil {
-			host, err := p.host(io.MultiReader(bytes.NewReader(slices.Clone(prefix)), rec))
+			host, err := p.host(io.MultiReader(bytes.NewReader(prefix), rec))
 			if err == nil {
 				domain = p.domain(host)
 			}
