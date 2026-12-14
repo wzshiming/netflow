@@ -11,6 +11,7 @@ require (
 
 require (
 	github.com/wzshiming/cmux v0.6.0 // indirect
+	github.com/wzshiming/netflow/netset v0.0.0-20261214073550-19e61a677941 // indirect
 	github.com/wzshiming/trie v0.4.0 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
