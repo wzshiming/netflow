@@ -128,7 +128,7 @@ func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) 
 		m.Handle("icmp", addr.String(), icmp.Echo{IdleTimeout: c.ICMPIdle})
 	}
 	m.Handle("tcp", "", &tcp.Handler{DialContext: dial, HalfCloseTimeout: c.TCPHalfCloseIdle})
-	m.Handle("udp", "", &udp.Handler{DialContext: dial, ListenPacket: listen, IdleTimeout: c.UDPIdle})
+	m.Handle("udp", "", &udp.Handler{ListenPacket: listen, IdleTimeout: c.UDPIdle})
 	mirror := &dns.Handler{DialContext: dial, Upstreams: c.DNS, FailTimeout: c.DNSFailedFor, IdleTimeout: c.DNSIdle, CacheSize: c.DNSCacheSize, MaxStale: c.DNSStale, Middleware: slices.Clone(c.DNSMiddleware)}
 	m.Handle("udp", ":53", mirror)
 	m.Handle("tcp", ":53", mirror)
