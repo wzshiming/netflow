@@ -3,6 +3,7 @@ package http_test
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -40,4 +41,26 @@ func Example() {
 
 	// Output:
 	// 200 OK: hello, gopher
+}
+
+// A Handler with a TLSConfig serves the flows of its patterns as HTTPS with a
+// handler of net/http, here for every address the clients dial at port 443.
+// The UDP sessions to that port are rejected, so that a client trying HTTP/3
+// falls back to TCP.
+func Example_tls() {
+	cert, err := tls.LoadX509KeyPair("cert.pem", "key.pem")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	h := &flowhttp.Handler{
+		Handler:   http.FileServer(http.Dir("/var/www")),
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}},
+	}
+	defer h.Close()
+
+	mux := netflow.NewServeMux()
+	mux.Handle("tcp", ":443", h)
+	mux.Handle("udp", ":443", netflow.RejectHandler())
 }
