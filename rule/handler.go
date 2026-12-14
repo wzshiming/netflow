@@ -34,7 +34,7 @@ type Handler struct {
 	SniffTimeout time.Duration
 	// Source returns the source of a flow, the address and port its client sends from, an invalid one when it is not known, which a rule of sources does not match; nil takes the Client of the flow.
 	Source func(netflow.Flow) netip.AddrPort
-	// Captured tells that the capture took only the traffic the rules of Kernel capture or reject, matching it by addresses and ports alone, as the backends of tproxy do: the capture decided already that a flow is not let through,
+	// Captured tells that the capture took only the traffic the rules of Kernel capture, matching it by addresses and ports alone, as the backends of tproxy do, which reject the traffic of the reject rules that sniff nothing themselves: the capture decided already that a flow is not let through,
 	// unless sniffing finds a rule that lets it through. A flow no rule is found to capture or reject, as one whose source is not known, which no rule of sources matches, or one taken just before the rules changed, is then served by Capture;
 	// only one that sniffing found the rules let through is served by Pass. Without it, as for the traffic of a TUN, which its routes take whatever the rules, every flow the rules let through or do not match is served by Pass.
 	Captured bool

@@ -46,7 +46,7 @@ const (
 	Capture Action = iota
 	// Pass lets the traffic reach its destination.
 	Pass
-	// Reject refuses the traffic: the backends capture it as they do with Capture, and the capture refuses its flows instead of handing them to the handler, a TCP connection is reset and the UDP datagrams are dropped.
+	// Reject refuses the traffic: the system refuses what it matches by addresses and ports alone, see Kernel, and the capture refuses the flows of the rules it matches by what it sniffs, the protocol and the domain, instead of handing them to the handler.
 	Reject
 )
 
@@ -60,7 +60,7 @@ func (a Action) String() string {
 	return "capture"
 }
 
-// Captures reports whether the backends capture the traffic of a, that of Capture and Reject.
+// Captures reports whether a takes the traffic it matches from its way, that of Capture and Reject: the capture hands it to the handler, or it is refused.
 func (a Action) Captures() bool {
 	return a == Capture || a == Reject
 }
@@ -310,7 +310,7 @@ func NameOf(ctx context.Context) string {
 	return name
 }
 
-// Captures reports whether the backends capture traffic of network, TCP or UDP, for a rule, see Action.Captures.
+// Captures reports whether a rule captures or rejects traffic of network, TCP or UDP, see Action.Captures.
 func Captures(rules []Rule, network Network) bool {
 	return slices.ContainsFunc(rules, func(r Rule) bool { return r.Action.Captures() && r.Network.Matches(network) })
 }
