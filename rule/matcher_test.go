@@ -151,64 +151,6 @@ func stringOf(r Rule, sets Sets) string {
 	return r.String()
 }
 
-// TestMatcherOfPort checks the rule a Matcher finds by the port alone, and by what sniffing found: a capture rule of the port before a reject rule, the rules that let the traffic through and sniff nothing left to the backends, and those of a protocol or of domains alone matched once the traffic is sniffed.
-func TestMatcherOfPort(t *testing.T) {
-	rules, sets := matcherRules(t)
-	m := NewMatcher(rules, sets)
-	for _, test := range []struct {
-		network Network
-		port    uint16
-		sniffed Traffic
-		want    string
-		sniff   bool
-	}{
-		{network: UDP, port: 53, want: "vpn-dns"},
-		{network: UDP, port: 444, sniff: true},
-		{network: UDP, port: 444, sniffed: Traffic{Protocol: QUIC, Domain: "example.com"}, want: "h3"},
-		{network: UDP, port: 444, sniffed: Traffic{Protocol: Unknown}, want: "strange"},
-		{network: UDP, port: 443, want: "reject:udp->443"},
-		{network: UDP, port: 67, want: ""},
-		{network: TCP, port: 8080, want: "self"},
-		{network: TCP, port: 443, want: "office"},
-		{network: TCP, port: 22, want: "mapped"},
-		{network: TCP, port: 9999, want: "mapped"},
-	} {
-		tr := Traffic{Network: test.network, Dst: netip.AddrPortFrom(netip.IPv4Unspecified(), test.port), Protocol: test.sniffed.Protocol, Domain: test.sniffed.Domain}
-		r, ok, sniff := m.OfPort(tr)
-		got := r.Name
-		if r.Action == Reject {
-			got = r.String()
-		}
-		if got != test.want || ok != (test.want != "") || sniff != test.sniff {
-			t.Errorf("OfPort(%s %d %+v) = %q, %v, sniff %v, want %q, sniff %v", test.network, test.port, test.sniffed, got, ok, sniff, test.want, test.sniff)
-		}
-	}
-
-	// Rules of the port that sniff, before and after one sure to match.
-	m = NewMatcher(mustParse(t, "pass->@lan", "pass:ssh", "reject:tls->*.ads.example", "reject:tcp->10.0.0.0/8", "tcp->443", "tls->example.com"), Sets{"lan": {netip.MustParsePrefix("192.168.0.0/16")}})
-	for _, test := range []struct {
-		sniffed Traffic
-		want    string
-		sniff   bool
-	}{
-		{sniff: true},
-		{sniffed: Traffic{Protocol: SSH}, want: ""},
-		{sniffed: Traffic{Protocol: TLS, Domain: "x.ads.example"}, want: "reject:tls->*.ads.example"},
-		{sniffed: Traffic{Protocol: TLS, Domain: "example.com"}, want: "tcp->443"},
-		{sniffed: Traffic{Protocol: HTTP}, want: "tcp->443"},
-	} {
-		tr := Traffic{Network: TCP, Dst: netip.AddrPortFrom(netip.IPv4Unspecified(), 443), Protocol: test.sniffed.Protocol, Domain: test.sniffed.Domain}
-		r, ok, sniff := m.OfPort(tr)
-		got := ""
-		if ok {
-			got = r.String()
-		}
-		if got != test.want || sniff != test.sniff {
-			t.Errorf("OfPort(tcp 443 %+v) = %q, %v, sniff %v, want %q, sniff %v", test.sniffed, got, ok, sniff, test.want, test.sniff)
-		}
-	}
-}
-
 // TestMatchesAllocates checks that a rule is matched without allocating, as it is for every flow.
 func TestMatchesAllocates(t *testing.T) {
 	rules, sets := matcherRules(t)
@@ -230,7 +172,7 @@ func TestMatchesAllocates(t *testing.T) {
 }
 
 func BenchmarkDecide(b *testing.B) {
-	rules := Defaults()
+	rules := mustParse(b, defaultRulesText(nil)...)
 	tr := Traffic{Network: TCP, Dst: netip.MustParseAddrPort("93.184.216.34:443")}
 	b.ReportAllocs()
 	for b.Loop() {
@@ -239,7 +181,7 @@ func BenchmarkDecide(b *testing.B) {
 }
 
 func BenchmarkMatcherFirst(b *testing.B) {
-	m := NewMatcher(Defaults(), nil)
+	m := NewMatcher(mustParse(b, defaultRulesText(nil)...), nil)
 	tr := Traffic{Network: TCP, Dst: netip.MustParseAddrPort("93.184.216.34:443")}
 	b.ReportAllocs()
 	for b.Loop() {

@@ -46,7 +46,7 @@ const (
 	Capture Action = iota
 	// Pass lets the traffic reach its destination.
 	Pass
-	// Reject refuses the traffic: the system refuses what it matches by addresses and ports alone, see Kernel, and the capture refuses the flows of the rules it matches by what it sniffs, the protocol and the domain, instead of handing them to the handler.
+	// Reject refuses the traffic: the capture refuses the flows instead of handing them to the handler, see Handler.
 	Reject
 )
 
@@ -273,20 +273,6 @@ func resolveSets(networks []netip.Prefix, names []string, sets Sets, missing []s
 	return networks, missing
 }
 
-// Single returns the port of a rule that matches one port and nothing else, 0 for any other rule. A datagram that was captured by such a rule is known to have been sent to that port even where the system cannot tell where it was sent.
-func (r Rule) Single() uint16 {
-	if len(r.Ports) == 0 {
-		return 0
-	}
-	port := r.Ports[0].First
-	for _, p := range r.Ports {
-		if p.First != port || p.Last != port {
-			return 0
-		}
-	}
-	return port
-}
-
 // Decide returns what the rules do with t, the sets they name those of sets: the Action of the first rule that matches it, Pass when none does. A set sets does not have matches nothing.
 func Decide(rules []Rule, sets Sets, t Traffic) Action {
 	for _, r := range rules {
@@ -308,11 +294,6 @@ func WithName(ctx context.Context, name string) context.Context {
 func NameOf(ctx context.Context) string {
 	name, _ := ctx.Value(nameKey{}).(string)
 	return name
-}
-
-// Captures reports whether a rule captures or rejects traffic of network, TCP or UDP, see Action.Captures.
-func Captures(rules []Rule, network Network) bool {
-	return slices.ContainsFunc(rules, func(r Rule) bool { return r.Action.Captures() && r.Network.Matches(network) })
 }
 
 // Check reports why the rules cannot be installed with sets: sets that are invalid, a rule that is invalid or names a set sets does not have, one that is never reached because an earlier rule matches all of its traffic, such as tcp->443 after tcp, or rules that capture nothing.
@@ -469,58 +450,6 @@ func networksCover(networks, later []netip.Prefix) bool {
 	set, _ := destinationSet(networks)
 	laterSet, whole := destinationSet(later)
 	return whole && laterSet.Difference(set).IsEmpty()
-}
-
-// Of returns the rules, which are resolved, see Resolve, for the traffic of a family, IPv6 with ipv6 and IPv4 without: the destinations and the sources of each rule are those of the family, in the simplest form of a netset.Prefixes, the IPv4 ones mapped into IPv6 taken for IPv4; a rule of destinations or of sources of the other family alone, which matches no traffic of family, is left out, and so are the rules after one that matches all of it, which none of its traffic reaches.
-func Of(rules []Rule, ipv6 bool) []Rule {
-	all := netset.PrefixesOf(netip.MustParsePrefix("::/0"))
-	if !ipv6 {
-		all = netset.PrefixesOf(netip.MustParsePrefix("0.0.0.0/0"))
-	}
-	kept := make([]Rule, 0, len(rules))
-	for _, r := range rules {
-		set, _ := destinationSet(r.Destinations)
-		dsts := set.Intersection(all).Prefixes()
-		if len(r.Destinations) != 0 && len(dsts) == 0 && !r.Local && len(r.Domains) == 0 {
-			continue
-		}
-		set, _ = destinationSet(r.Sources)
-		srcs := set.Intersection(all).Prefixes()
-		if len(r.Sources) != 0 && len(srcs) == 0 {
-			continue
-		}
-		r.Destinations, r.Sources = dsts, srcs
-		kept = append(kept, r)
-		if r.Network == AnyNetwork && r.Protocol == AnyProtocol && len(r.Ports) == 0 && len(r.SourcePorts) == 0 && everyAddr(dsts) && (len(srcs) == 0 || everyAddr(srcs)) {
-			break
-		}
-	}
-	return kept
-}
-
-// everyAddr reports whether one of networks holds every address of its family.
-func everyAddr(networks []netip.Prefix) bool {
-	return slices.ContainsFunc(networks, func(p netip.Prefix) bool { return p.Bits() == 0 })
-}
-
-// defaults are the default rules in the form Parse reads: they let the traffic to the blocks of addresses reserved by the IANA and to the machine itself through, then the UDP traffic a machine needs to find its way around the local network: 67 and 68 of DHCP, 137 and 138 of NetBIOS, 1900 of SSDP and 5353 of mDNS, which has no business on the other side of a proxy; and capture every other TCP connection.
-var defaults = []string{
-	"pass->@reserved,@local",
-	"pass:udp->67..68,137..138,1900,5353",
-	"tcp",
-}
-
-// Defaults returns the default rules, see defaults. Each call returns rules of its own.
-func Defaults() []Rule {
-	rules := make([]Rule, len(defaults))
-	for i, s := range defaults {
-		r, err := Parse(s)
-		if err != nil {
-			panic(err)
-		}
-		rules[i] = r
-	}
-	return rules
 }
 
 // String returns r in the form Parse reads.
