@@ -30,25 +30,16 @@ import (
 
 // A Logger prints what flowlog logs, as a [*log.Logger] does: flowlog calls
 // Println once a line, with the line, formatted and without its newline, as its
-// only value.
-//
-// Give one of another log package, or one that sends the lines elsewhere, with
-// an adapter:
+// only value. It is the [netflow.Logger] a capture logs with as well.
+type Logger = netflow.Logger
+
+// The LoggerFunc type is an adapter to allow the use of ordinary functions as
+// a [Logger], the [netflow.LoggerFunc]:
 //
 //	logger := flowlog.LoggerFunc(func(v ...any) {
 //		slog.Info(fmt.Sprint(v...))
 //	})
-type Logger interface {
-	Println(v ...any)
-}
-
-// The LoggerFunc type is an adapter to allow the use of ordinary functions as
-// a [Logger]. If f is a function with the appropriate signature, LoggerFunc(f)
-// is a Logger that calls f.
-type LoggerFunc func(v ...any)
-
-// Println calls f(v...).
-func (f LoggerFunc) Println(v ...any) { f(v...) }
+type LoggerFunc = netflow.LoggerFunc
 
 // OrDefault returns logger, or [log.Default] if logger is nil or a nil
 // [*log.Logger], whose methods would panic: what flowlog logs with in place of
