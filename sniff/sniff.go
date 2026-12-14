@@ -64,6 +64,7 @@ import (
 	"github.com/wzshiming/netflow/capture"
 	"github.com/wzshiming/netflow/internal/connwrap"
 	"github.com/wzshiming/netflow/internal/datagram"
+	"github.com/wzshiming/netflow/internal/deadline"
 	"github.com/wzshiming/netflow/internal/positive"
 )
 
@@ -177,7 +178,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		served   net.Conn
 		reject   = conn.Close
 	)
-	stop := context.AfterFunc(ctx, func() { conn.SetReadDeadline(aLongTimeAgo) })
+	stop := context.AfterFunc(ctx, func() { conn.SetReadDeadline(deadline.Passed) })
 	if err := conn.SetReadDeadline(time.Now().Add(positive.Or(h.Timeout, 300*time.Millisecond))); err != nil {
 		stop()
 		served = conn
@@ -203,9 +204,6 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	h.Handler.ServeFlow(ctx, inner)
 	inner.Reject()
 }
-
-// aLongTimeAgo is a deadline that has passed.
-var aLongTimeAgo = time.Unix(1, 0)
 
 // sniffTCP reads conn until what it read tells its protocol and the domain the client asked for, or that it tells none, or its read deadline passes. It returns the protocol, [Unknown] for none, the domain, "" for none, and the conn that reads what was read before the rest.
 func sniffTCP(conn net.Conn) (Protocol, string, net.Conn) {

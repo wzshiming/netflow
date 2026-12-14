@@ -40,6 +40,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/internal/connwrap"
+	"github.com/wzshiming/netflow/internal/deadline"
 	"github.com/wzshiming/netflow/internal/idle"
 	"github.com/wzshiming/netflow/internal/positive"
 )
@@ -204,11 +205,8 @@ func (d *direction) watch() {
 		return
 	}
 	d.watched.Store(true)
-	_ = d.src.SetReadDeadline(aLongTimeAgo)
+	_ = d.src.SetReadDeadline(deadline.Passed)
 }
-
-// aLongTimeAgo is a deadline that has passed.
-var aLongTimeAgo = time.Unix(1, 0)
 
 // interruptible reports whether c is a socket of the standard library, or a
 // wrapper that passes its reads, deadlines and copies on to one: a read
