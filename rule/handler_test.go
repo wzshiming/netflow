@@ -144,15 +144,15 @@ func TestHandlerSource(t *testing.T) {
 	}
 }
 
-// TestHandlerCaptured checks that a Handler of a capture that took the traffic by the rules already serves by Pass only what sniffing found the rules let through, and by Capture what no rule is found to take.
-func TestHandlerCaptured(t *testing.T) {
+// TestHandlerUnmatched checks that a Handler with Unmatched serves by Pass only what sniffing found the rules let through, and by Unmatched what no rule is found to take.
+func TestHandlerUnmatched(t *testing.T) {
 	var s servedBy
 	sources := map[netip.AddrPort]netip.AddrPort{netip.MustParseAddrPort("1.2.3.4:443"): netip.MustParseAddrPort("192.168.1.5:50000")}
 	h := &Handler{
 		Matcher:      fixed(NewMatcher(parseRules(t, "pass:ssh", "lan=tcp<-192.168.1.0/24"), nil)),
 		Capture:      s.handler("capture"),
 		Pass:         s.handler("pass"),
-		Captured:     true,
+		Unmatched:    s.handler("unmatched"),
 		SniffTimeout: 200 * time.Millisecond,
 		Source:       func(f netflow.Flow) netip.AddrPort { return sources[f.Target()] },
 	}
@@ -172,12 +172,12 @@ func TestHandlerCaptured(t *testing.T) {
 		}
 	}
 
-	// The source of a flow no rule sniffs is not known: no rule is found to take it, which the capture took all the same.
+	// The source of a flow no rule sniffs is not known: no rule is found to take it, Unmatched serves it.
 	h.Matcher = fixed(NewMatcher(parseRules(t, "lan=tcp<-192.168.1.0/24"), nil))
 	f := flowtest.NewFlow("tcp", netip.MustParseAddrPort("1.2.3.5:443"), netip.MustParseAddrPort("1.2.3.5:50000"), nil)
 	h.ServeFlow(t.Context(), f)
-	if by, name, _ := s.get(); by != "capture" || name != "" {
-		t.Errorf("a flow of an unknown source was served by %q, rule %q; want capture without a rule", by, name)
+	if by, name, _ := s.get(); by != "unmatched" || name != "" {
+		t.Errorf("a flow of an unknown source was served by %q, rule %q; want unmatched without a rule", by, name)
 	}
 }
 

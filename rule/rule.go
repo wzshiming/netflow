@@ -46,7 +46,7 @@ const (
 	Capture Action = iota
 	// Pass lets the traffic reach its destination.
 	Pass
-	// Reject refuses the traffic: the system refuses what it matches by addresses and ports alone, see Kernel, and the capture refuses the flows of the rules it matches by what it sniffs, the protocol and the domain, instead of handing them to the handler.
+	// Reject refuses the traffic: the capture refuses the flows instead of handing them to the handler, see Handler.
 	Reject
 )
 

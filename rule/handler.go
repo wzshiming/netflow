@@ -13,7 +13,7 @@ import (
 )
 
 // Handler serves each flow of a capture as the rules of its Matcher say: the flow of a capture rule is served by Capture with a ctx that carries the Name of the rule, see WithName,
-// that of a reject rule is rejected, and that of a pass rule, or that no rule matches, is served by Pass, which relays it to its target off the capture, see Captured.
+// that of a reject rule is rejected, and that of a pass rule, or that no rule matches, is served by Pass, which relays it to its target off the capture, see Unmatched.
 // A flow whose rule depends on its protocol or its domain, see Matcher.Find, is accepted and sniffed first, within SniffTimeout, by a sniff.Handler, and its ctx carries the domain found, see netflow.Domain.
 //
 // A capture whose backend cannot tell the target of a flow hands it with an unspecified address and the port it was sent to: such a flow is matched by its port, its source and what sniffing finds, see Matcher.OfPort,
@@ -21,7 +21,6 @@ import (
 //
 // The flows of a network of no rule, ICMP, are served by Capture as they are.
 //
-// tproxy and tun share it: tproxy for the traffic its backends capture by addresses and ports, which the rules then name, reject or let through by what sniffing finds, see Kernel; tun for all the traffic its routes take into the TUN.
 // A Handler must not be copied after first use, and its fields not changed: it may serve many flows at once.
 type Handler struct {
 	// Matcher returns the rules each flow is matched by when it comes, so that they may change while the flows are served; nil, or a nil *Matcher, serves every flow by Capture.
@@ -34,10 +33,9 @@ type Handler struct {
 	SniffTimeout time.Duration
 	// Source returns the source of a flow, the address and port its client sends from, an invalid one when it is not known, which a rule of sources does not match; nil takes the Client of the flow.
 	Source func(netflow.Flow) netip.AddrPort
-	// Captured tells that the capture took only the traffic the rules of Kernel capture, matching it by addresses and ports alone, as the backends of tproxy do, which reject the traffic of the reject rules that sniff nothing themselves: the capture decided already that a flow is not let through,
-	// unless sniffing finds a rule that lets it through. A flow no rule is found to capture or reject, as one whose source is not known, which no rule of sources matches, or one taken just before the rules changed, is then served by Capture;
-	// only one that sniffing found the rules let through is served by Pass. Without it, as for the traffic of a TUN, which its routes take whatever the rules, every flow the rules let through or do not match is served by Pass.
-	Captured bool
+	// Unmatched serves a flow of a known target that no rule is found to capture or reject before it is sniffed, as one whose source is not known, which no rule of sources matches; nil serves it by Pass.
+	// A capture that took the traffic by the rules already, matching it by addresses and ports alone, hands it the handler of the capture rules, so that only the flows sniffing found the rules let through are served by Pass.
+	Unmatched netflow.Handler
 	// IsLocal reports whether an address is one of the machine, which a rule of @local matches; nil takes the addresses of the interfaces of the machine, listed at most once a second.
 	IsLocal func(netip.Addr) bool
 
@@ -90,10 +88,12 @@ func (h *Handler) serve(ctx context.Context, f netflow.Flow, r Rule, ok, known, 
 			ctx = WithName(ctx, r.Name)
 		}
 		serveBy(ctx, h.Capture, f)
-	case known && (sniffed || !h.Captured):
+	case known && (sniffed || h.Unmatched == nil):
 		serveBy(ctx, h.Pass, f)
+	case known:
+		serveBy(ctx, h.Unmatched, f)
 	default:
-		// The flow of an unknown target has nowhere to be relayed to, and one the capture took without a rule found to take it is left to Capture, see Captured.
+		// The flow of an unknown target has nowhere to be relayed to.
 		serveBy(ctx, h.Capture, f)
 	}
 }
