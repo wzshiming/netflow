@@ -13,7 +13,7 @@ import (
 
 // echoEnv is one ServeFlow of an Echo on a flow whose conn is one end of a pipe.
 type echoEnv struct {
-	flow   *flowtest.Flow
+	flow   flowtest.Flow
 	client net.Conn
 	cancel context.CancelFunc
 	done   chan struct{}

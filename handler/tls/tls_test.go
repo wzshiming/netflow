@@ -40,7 +40,7 @@ func testConfigs(t *testing.T) (server, client *tls.Config) {
 
 // testEnv is a Handler serving one flow: client is the client's end of its conn.
 type testEnv struct {
-	flow   *flowtest.Flow
+	flow   flowtest.Flow
 	client net.Conn
 	cancel context.CancelFunc
 	done   chan struct{}

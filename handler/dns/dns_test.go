@@ -176,13 +176,13 @@ func testMirror(u *fakeUpstream, idle time.Duration) *Handler {
 
 // testFlow is a flow being served.
 type testFlow struct {
-	flow   *flowtest.Flow
+	flow   flowtest.Flow
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
 // testStart serves f with h until the test ends.
-func testStart(t *testing.T, h *Handler, f *flowtest.Flow) *testFlow {
+func testStart(t *testing.T, h *Handler, f flowtest.Flow) *testFlow {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	tf := &testFlow{flow: f, cancel: cancel, done: make(chan struct{})}

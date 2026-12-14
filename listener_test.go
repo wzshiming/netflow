@@ -55,7 +55,7 @@ func listenerPair(t *testing.T) (conn, peer *net.TCPConn) {
 
 // listenerEnv is one tcp flow served by a Listener.
 type listenerEnv struct {
-	flow *flowtest.Flow
+	flow flowtest.Flow
 	// accepted is the flow's conn; client is the client's end of it.
 	accepted, client *net.TCPConn
 	cancel           context.CancelFunc

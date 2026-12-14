@@ -45,7 +45,7 @@ var udpFamilies = []struct {
 // testEnv is one ServeFlow of a Handler on a session double.
 type testEnv struct {
 	client, target netip.AddrPort
-	flow           *flowtest.Flow
+	flow           flowtest.Flow
 	session        *flowtest.Session
 	cancel         context.CancelFunc
 	done           chan struct{}

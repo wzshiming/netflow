@@ -223,29 +223,29 @@ type ICMPFlow interface {
 }
 
 // Accept accepts f and returns its conn as a net.Conn: for a handler that
-// needs no more of it, as one that serves it with net/http. A flow that has a
-// method Accept() (net.Conn, error), as those package capture serves, is
-// accepted with that, which returns the conn as it is made: the [*tls.Conn] of
-// package handler/tls stays one, for net/http to tell a request came over TLS.
-// Else it is accepted with the accept of its network, the AcceptTCP of a
-// [TCPFlow], the AcceptUDP of a [UDPFlow] or the AcceptICMP of an [ICMPFlow].
-// It fails, leaving f unanswered, for a flow of another network, or one that
-// is not the flow of its network.
+// needs no more of it, as one that serves it with net/http. It accepts it with
+// the accept of its network, the AcceptTCP of a [TCPFlow], the AcceptUDP of a
+// [UDPFlow] or the AcceptICMP of an [ICMPFlow], unless the flow has a method
+// Accept() (net.Conn, error), as those package capture serves do, which
+// returns the conn as it was made: the [*tls.Conn] of package handler/tls
+// stays one, for net/http to tell a request came over TLS. It fails, leaving
+// f unanswered, for a flow that is none of the three.
 func Accept(f Flow) (net.Conn, error) {
-	if !ofItsNetwork(f) {
-		return nil, fmt.Errorf("netflow: accept a %s flow, a %T: not the flow of its network", f.Network(), f)
+	var accept func() (net.Conn, error)
+	switch f := f.(type) {
+	case TCPFlow:
+		accept = func() (net.Conn, error) { return asConn(f.AcceptTCP()) }
+	case UDPFlow:
+		accept = func() (net.Conn, error) { return asConn(f.AcceptUDP()) }
+	case ICMPFlow:
+		accept = func() (net.Conn, error) { return asConn(f.AcceptICMP()) }
+	default:
+		return nil, fmt.Errorf("netflow: accept a %s flow, a %T: no TCPFlow, UDPFlow or ICMPFlow", f.Network(), f)
 	}
 	if a, ok := f.(interface{ Accept() (net.Conn, error) }); ok {
 		return a.Accept()
 	}
-	switch f.Network() {
-	case "tcp":
-		return asConn(f.(TCPFlow).AcceptTCP())
-	case "udp":
-		return asConn(f.(UDPFlow).AcceptUDP())
-	default:
-		return asConn(f.(ICMPFlow).AcceptICMP())
-	}
+	return accept()
 }
 
 // asConn returns conn as a net.Conn, or nil with err.
@@ -256,46 +256,41 @@ func asConn[C net.Conn](conn C, err error) (net.Conn, error) {
 	return conn, nil
 }
 
-// AsTCP returns f as the [TCPFlow] it is if its network is "tcp"; ok is false
-// for a flow of another network, or one that is no TCPFlow.
-func AsTCP(f Flow) (tf TCPFlow, ok bool) { return as[TCPFlow](f, "tcp") }
-
-// AsUDP returns f as the [UDPFlow] it is if its network is "udp"; ok is false
-// for a flow of another network, or one that is no UDPFlow.
-func AsUDP(f Flow) (uf UDPFlow, ok bool) { return as[UDPFlow](f, "udp") }
-
-// AsICMP returns f as the [ICMPFlow] it is if its network is "icmp"; ok is
-// false for a flow of another network, or one that is no ICMPFlow.
-func AsICMP(f Flow) (icmpFlow ICMPFlow, ok bool) { return as[ICMPFlow](f, "icmp") }
-
-// as returns f as an F if its network is network. The network is checked as
-// well, as a flow may be the flow of more networks than its own, as a double
-// of a test is.
-func as[F Flow](f Flow, network string) (F, bool) {
-	typed, ok := f.(F)
-	if !ok || f.Network() != network {
-		var zero F
-		return zero, false
-	}
-	return typed, true
+// AsTCP returns f as the [TCPFlow] it is; ok is false for a flow that is no
+// TCPFlow, as one of another network.
+func AsTCP(f Flow) (tf TCPFlow, ok bool) {
+	tf, ok = f.(TCPFlow)
+	return tf, ok
 }
 
-// RejectICMP refuses f with the RejectICMP of the flow of its network, which
-// sends its client the ICMP error e, and rejects a flow of another network.
+// AsUDP returns f as the [UDPFlow] it is; ok is false for a flow that is no
+// UDPFlow, as one of another network.
+func AsUDP(f Flow) (uf UDPFlow, ok bool) {
+	uf, ok = f.(UDPFlow)
+	return uf, ok
+}
+
+// AsICMP returns f as the [ICMPFlow] it is; ok is false for a flow that is no
+// ICMPFlow, as one of another network.
+func AsICMP(f Flow) (icmpFlow ICMPFlow, ok bool) {
+	icmpFlow, ok = f.(ICMPFlow)
+	return icmpFlow, ok
+}
+
+// RejectICMP refuses f with the RejectICMP of its [TCPFlow], [UDPFlow] or
+// [ICMPFlow], which sends its client the ICMP error e, and rejects a flow
+// that is none of them.
 func RejectICMP(f Flow, e ICMPError) {
-	if r, ok := f.(interface{ RejectICMP(ICMPError) }); ok && ofItsNetwork(f) {
-		r.RejectICMP(e)
-		return
+	switch f := f.(type) {
+	case TCPFlow:
+		f.RejectICMP(e)
+	case UDPFlow:
+		f.RejectICMP(e)
+	case ICMPFlow:
+		f.RejectICMP(e)
+	default:
+		f.Reject()
 	}
-	f.Reject()
-}
-
-// ofItsNetwork reports whether f is the [TCPFlow], [UDPFlow] or [ICMPFlow] of its network.
-func ofItsNetwork(f Flow) bool {
-	_, tcp := AsTCP(f)
-	_, udp := AsUDP(f)
-	_, icmp := AsICMP(f)
-	return tcp || udp || icmp
 }
 
 // RefuseFor refuses f as err, the error of a dial of its target, tells the
