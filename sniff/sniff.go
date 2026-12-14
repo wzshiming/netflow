@@ -84,7 +84,10 @@ var _ netflow.Handler = (*Handler)(nil)
 // its datagrams to every target with that domain.
 //
 // Handler is served the flows of other networks as they are, without a
-// domain. A Handler with a nil Handler rejects every flow. A Handler must not
+// domain, and so are the flows a Handler sniffed already, as one before it
+// did: their ctx carries the protocol and domain it found, and their conn
+// replays what it read. A protocol whose server speaks first waits out the
+// Timeout once, however many Handlers the flow passes. A Handler with a nil Handler rejects every flow. A Handler must not
 // be copied after first use.
 //
 // # QUIC migration
@@ -139,10 +142,15 @@ type Handler struct {
 // ServeFlow accepts the TCP or UDP flow f, finds its domain within Timeout
 // and calls the Handler of h with the flow and a ctx that carries the domain.
 // It closes the conn of the flow once that returns, resetting a TCP flow that
-// Handler left unanswered.
+// Handler left unanswered. A flow a Handler sniffed already, whose ctx
+// carries its protocol, it passes on as it is.
 func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if h.Handler == nil {
 		f.Reject()
+		return
+	}
+	if ProtocolOf(ctx) != "" {
+		h.Handler.ServeFlow(ctx, f)
 		return
 	}
 	var (
