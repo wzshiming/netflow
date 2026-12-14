@@ -5,6 +5,10 @@
 // package registers nothing itself:
 //
 //	mux.Handle("udp", "", &udp.Handler{ListenPacket: lc.ListenPacket})
+//
+// [Proxied] and [SplitTunnels] return what a Handler listens with: the sockets
+// of a session relayed through the conns of a dialer, as through a proxy, and
+// those of a session that sends the datagrams of a VPN tunnel another way.
 package udp
 
 import (
