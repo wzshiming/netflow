@@ -1,4 +1,4 @@
-// Package rule is the model of the rules a capture of a machine's traffic decides by, which tproxy and tun share: what a rule matches, what it does with the traffic, its text, how a list of them decides, and Handler, which serves the flows of a capture as they decide.
+// Package rule is the model of the rules a capture of a machine's traffic decides by, which tproxy and tun share: what a rule matches, what it does with the traffic, its text, how a list of them decides, how they are split between the system, Kernel and Routes, and the process, Process, and Handler, which serves the flows of a capture as they decide.
 package rule
 
 import (
