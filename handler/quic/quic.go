@@ -183,6 +183,8 @@ type member struct {
 	// touchIdle restarts the time the session may send to the target without a datagram, and stopIdle ends it.
 	touchIdle func()
 	stopIdle  func() bool
+	// exiting tells that the member is leaving its server; h.mu guards it.
+	exiting bool
 }
 
 // touched marks a datagram either way between the session and the target.
@@ -299,7 +301,18 @@ func (h *Handler) enter(addr netip.AddrPort, m *member) *target {
 func (h *Handler) exit(m *member) {
 	tg := m.tg
 	h.mu.Lock()
-	last := len(tg.members) == 1 && tg.members[m.s.client] == m
+	// m is the last if every other member is leaving too: two that leave at once each see the other, and only the second to get here shuts the server down.
+	last := false
+	if tg.members[m.s.client] == m {
+		m.exiting = true
+		last = true
+		for _, other := range tg.members {
+			if !other.exiting {
+				last = false
+				break
+			}
+		}
+	}
 	if last && h.targets[tg.addr] == tg {
 		// A session that sends to the target from now on starts another server.
 		delete(h.targets, tg.addr)
