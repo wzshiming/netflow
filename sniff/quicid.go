@@ -37,13 +37,11 @@ func (c *learningConn) written(b []byte, target netip.AddrPort) {
 	}
 }
 
-// read learns the ID of the datagram b the client sent to the target addr.
-func (c *learningConn) read(b []byte, addr net.Addr) {
-	udp, ok := addr.(*net.UDPAddr)
-	if !ok || len(b) == 0 || b[0]&0xc0 != 0x40 {
+// read learns the ID of the datagram b the client sent to the target.
+func (c *learningConn) read(b []byte, target netip.AddrPort) {
+	if len(b) == 0 || b[0]&0xc0 != 0x40 {
 		return
 	}
-	target := udp.AddrPort()
 	id := c.ids.ClientID(target, b)
 	if id == nil {
 		return
@@ -59,10 +57,19 @@ func (c *learningConn) read(b []byte, addr net.Addr) {
 
 func (c *learningConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	n, addr, err := c.replayPacketConn.ReadFrom(b)
-	if err == nil {
-		c.read(b[:n], addr)
+	if udp, ok := addr.(*net.UDPAddr); ok && err == nil {
+		c.read(b[:n], udp.AddrPort())
 	}
 	return n, addr, err
+}
+
+// ReadFromAddrPort is ReadFrom with the target as an AddrPort.
+func (c *learningConn) ReadFromAddrPort(b []byte) (int, netip.AddrPort, error) {
+	n, target, err := c.replayPacketConn.ReadFromAddrPort(b)
+	if err == nil {
+		c.read(b[:n], target)
+	}
+	return n, target, err
 }
 
 func (c *learningConn) Read(b []byte) (int, error) {
@@ -75,6 +82,14 @@ func (c *learningConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		c.written(b, udp.AddrPort())
 	}
 	return c.replayPacketConn.WriteTo(b, addr)
+}
+
+// WriteToAddrPort is WriteTo to addr as an AddrPort.
+func (c *learningConn) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
+	if len(b) > 0 && b[0]&0x80 != 0 {
+		c.written(b, addr)
+	}
+	return c.replayPacketConn.WriteToAddrPort(b, addr)
 }
 
 func (c *learningConn) Write(b []byte) (int, error) {

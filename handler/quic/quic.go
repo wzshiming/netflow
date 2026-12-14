@@ -198,16 +198,15 @@ func (s *session) read() {
 	defer lender.Close()
 	for {
 		buf := lender.Get()
-		n, addr, err := s.conn.ReadFrom(buf[:])
+		n, addr, err := addrport.ReadFrom(s.conn, buf[:])
 		if err != nil {
 			return
 		}
-		udpAddr, ok := addr.(*net.UDPAddr)
-		if !ok {
+		if !addr.IsValid() {
 			lender.Done()
 			continue
 		}
-		m, ended := s.join(addrport.Unmap(udpAddr.AddrPort()))
+		m, ended := s.join(addrport.Unmap(addr))
 		if ended {
 			return
 		}

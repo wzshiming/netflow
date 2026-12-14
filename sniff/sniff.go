@@ -62,6 +62,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/capture"
+	"github.com/wzshiming/netflow/internal/addrport"
 	"github.com/wzshiming/netflow/internal/connwrap"
 	"github.com/wzshiming/netflow/internal/datagram"
 	"github.com/wzshiming/netflow/internal/deadline"
@@ -409,6 +410,24 @@ func (c *replayPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	}
 	c.mu.Unlock()
 	return c.UDPConn.ReadFrom(b)
+}
+
+// ReadFromAddrPort is ReadFrom with the target as an AddrPort.
+func (c *replayPacketConn) ReadFromAddrPort(b []byte) (int, netip.AddrPort, error) {
+	c.mu.Lock()
+	if len(c.queued) > 0 {
+		d := c.queued[0]
+		c.queued = c.queued[1:]
+		c.mu.Unlock()
+		return copy(b, d.payload), addrport.Of(d.addr), nil
+	}
+	c.mu.Unlock()
+	return addrport.ReadFrom(c.UDPConn, b)
+}
+
+// WriteToAddrPort writes with the session, see [addrport.WriteTo].
+func (c *replayPacketConn) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
+	return addrport.WriteTo(c.UDPConn, b, addr)
 }
 
 // Read returns the payload of the datagram ReadFrom would.
