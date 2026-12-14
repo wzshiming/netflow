@@ -139,10 +139,8 @@ func (h *Handler) serveCone(ctx context.Context, conn netflow.UDPConn, client ne
 		conn.Close()
 		remote.Close()
 	})
-	stop := context.AfterFunc(ctx, end)
+	touch, stop := idle.Bind(ctx, h.idle(), end)
 	defer stop()
-	touch, stopIdle := idle.After(h.idle(), end)
-	defer stopIdle()
 	var replies sync.WaitGroup
 	replies.Go(func() {
 		defer end()
@@ -188,10 +186,8 @@ const relayMaxTargets = 256
 // dial's ctx ends once its target is dropped.
 func relaySession(ctx context.Context, conn netflow.UDPConn, idleFor time.Duration, queueLen, maxTargets int, dial func(ctx context.Context, target string) (net.Conn, error)) {
 	s := &sessionRelay{ctx: ctx, conn: conn, dial: dial, idleFor: idleFor, queueLen: queueLen, maxTargets: maxTargets, targets: make(map[netip.AddrPort]*sessionTarget)}
-	stop := context.AfterFunc(ctx, s.end)
+	touch, stop := idle.Bind(ctx, idleFor, s.end)
 	defer stop()
-	touch, stopIdle := idle.After(idleFor, s.end)
-	defer stopIdle()
 	s.touch = touch
 	s.relayQueries()
 	s.end()

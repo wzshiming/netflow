@@ -184,10 +184,8 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		conn.Close()
 		sock.Close()
 	})
-	stop := context.AfterFunc(ctx, end)
+	touch, stop := idle.Bind(ctx, positive.Or(h.IdleTimeout, defaultIdle), end)
 	defer stop()
-	touch, stopIdle := idle.After(positive.Or(h.IdleTimeout, defaultIdle), end)
-	defer stopIdle()
 	ident := h.nextIdent()
 
 	var replies sync.WaitGroup

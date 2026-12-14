@@ -143,10 +143,8 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		maxTargets: cmp.Or(h.MaxTargets, 16),
 		joined:     make(map[netip.AddrPort]*member),
 	}
-	stop := context.AfterFunc(ctx, s.end)
+	touch, stop := idle.Bind(ctx, s.idleFor, s.end)
 	defer stop()
-	touch, stopIdle := idle.After(s.idleFor, s.end)
-	defer stopIdle()
 	s.touch = touch
 	s.read()
 	s.end()
