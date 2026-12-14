@@ -1,0 +1,23 @@
+module github.com/wzshiming/netflow/handler/quic
+
+go 1.27.3
+
+require (
+	github.com/quic-go/quic-go v0.66.0
+	github.com/wzshiming/netflow v0.0.0-20261214065151-e1a861d8aece
+	github.com/wzshiming/sni v0.0.10
+	github.com/wzshiming/sni/quicsni/quicgo v0.0.0-20261212181917-48c944976077
+)
+
+require (
+	github.com/wzshiming/cmux v0.6.0 // indirect
+	github.com/wzshiming/trie v0.4.0 // indirect
+	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+)
+
+// The handler is built and tested with the netflow of the same tree, whose
+// internal packages it imports; those who require it get the netflow it
+// requires, or a later one.
+replace github.com/wzshiming/netflow => ../..
