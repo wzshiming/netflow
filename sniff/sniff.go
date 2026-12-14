@@ -179,7 +179,6 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	)
 	stop := context.AfterFunc(ctx, func() { conn.SetReadDeadline(aLongTimeAgo) })
 	if err := conn.SetReadDeadline(time.Now().Add(positive.Or(h.Timeout, 300*time.Millisecond))); err != nil {
-		stop()
 		served = conn
 	} else if udp != nil {
 		protocol, domain, served = h.sniffQUIC(udp, f.Target())
