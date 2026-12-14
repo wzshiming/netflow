@@ -2,7 +2,7 @@
 
 package defaultroute
 
-import "github.com/wzshiming/netflow/defaultroute/internal/netlink"
+import "github.com/wzshiming/netflow/defaultroute/netlink"
 
 // openRouteEvents subscribes over netlink to link, route and policy rule changes, all of which may move the default route.
 func openRouteEvents() (routeEvents, error) {

@@ -1,6 +1,6 @@
 //go:build linux
 
-// Package netlink asks the kernel which route it takes to a destination, and hears the changes of its routes, over NETLINK_ROUTE.
+// Package netlink configures interfaces, routes and policy rules, asks the kernel which route it takes to a destination, and hears the changes of its routes, over NETLINK_ROUTE, so no ip(8) command is needed.
 package netlink
 
 import (
@@ -15,6 +15,81 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+// AddAddress adds p to the interface index, failing with EEXIST when it holds p already.
+func AddAddress(index int, p netip.Prefix) error {
+	family, addr := familyOf(p.Addr())
+	b := make([]byte, unix.SizeofIfAddrmsg)
+	b[0] = family
+	b[1] = byte(p.Bits())
+	binary.NativeEndian.PutUint32(b[4:], uint32(index))
+	b = appendAttr(b, unix.IFA_LOCAL, addr)
+	b = appendAttr(b, unix.IFA_ADDRESS, addr)
+	return modify(unix.RTM_NEWADDR, unix.NLM_F_CREATE|unix.NLM_F_EXCL, b)
+}
+
+// DeleteAddress deletes p from the interface index, failing with EADDRNOTAVAIL when it does not hold p.
+func DeleteAddress(index int, p netip.Prefix) error {
+	family, addr := familyOf(p.Addr())
+	b := make([]byte, unix.SizeofIfAddrmsg)
+	b[0] = family
+	b[1] = byte(p.Bits())
+	binary.NativeEndian.PutUint32(b[4:], uint32(index))
+	b = appendAttr(b, unix.IFA_LOCAL, addr)
+	return modify(unix.RTM_DELADDR, 0, b)
+}
+
+// SetMTU sets the MTU of the interface index.
+func SetMTU(index int, mtu int) error {
+	b := make([]byte, unix.SizeofIfInfomsg)
+	b[0] = unix.AF_UNSPEC
+	binary.NativeEndian.PutUint32(b[4:], uint32(index))
+	b = appendAttr(b, unix.IFLA_MTU, binary.NativeEndian.AppendUint32(nil, uint32(mtu)))
+	return modify(unix.RTM_NEWLINK, 0, b)
+}
+
+// SetUp brings the interface index up.
+func SetUp(index int) error {
+	b := make([]byte, unix.SizeofIfInfomsg)
+	b[0] = unix.AF_UNSPEC
+	binary.NativeEndian.PutUint32(b[4:], uint32(index))
+	binary.NativeEndian.PutUint32(b[8:], unix.IFF_UP)
+	binary.NativeEndian.PutUint32(b[12:], unix.IFF_UP)
+	return modify(unix.RTM_NEWLINK, 0, b)
+}
+
+// AddRoute adds a route to p out of the interface index to table, failing with EEXIST when the table holds one already.
+func AddRoute(index int, p netip.Prefix, table int) error {
+	return modify(unix.RTM_NEWROUTE, unix.NLM_F_CREATE|unix.NLM_F_EXCL, routeMsg(index, p, table))
+}
+
+// DeleteRoute deletes the route to p out of the interface index from table, failing with ESRCH when the table holds none.
+func DeleteRoute(index int, p netip.Prefix, table int) error {
+	return modify(unix.RTM_DELROUTE, 0, routeMsg(index, p, table))
+}
+
+// routeMsg returns the message of a route to p out of the interface index in table, as ip route add makes it without a gateway.
+func routeMsg(index int, p netip.Prefix, table int) []byte {
+	family, addr := familyOf(p.Addr())
+	b := make([]byte, unix.SizeofRtMsg)
+	b[0] = family
+	b[1] = byte(p.Bits())
+	b[5] = unix.RTPROT_BOOT
+	// ip route add without a gateway: link scope for IPv4, universe for IPv6.
+	if family == unix.AF_INET {
+		b[6] = unix.RT_SCOPE_LINK
+	}
+	b[7] = unix.RTN_UNICAST
+	if table < 256 {
+		b[4] = byte(table)
+	} else {
+		b[4] = unix.RT_TABLE_UNSPEC
+	}
+	b = appendAttr(b, unix.RTA_TABLE, binary.NativeEndian.AppendUint32(nil, uint32(table)))
+	b = appendAttr(b, unix.RTA_DST, addr[:])
+	b = appendAttr(b, unix.RTA_OIF, binary.NativeEndian.AppendUint32(nil, uint32(index)))
+	return b
+}
 
 // Route is the routing entry the kernel matched for a destination.
 type Route struct {
@@ -34,7 +109,7 @@ func RouteGet(dst netip.Addr) (Route, error) {
 	b[1] = byte(dst.BitLen())
 	binary.NativeEndian.PutUint32(b[8:], unix.RTM_F_FIB_MATCH)
 	b = appendAttr(b, unix.RTA_DST, addr)
-	msgs, err := request(unix.RTM_GETROUTE, b)
+	msgs, err := request(unix.RTM_GETROUTE, 0, b)
 	if err != nil {
 		return Route{}, err
 	}
@@ -95,10 +170,16 @@ func attrs(b []byte) func(yield func(uint16, []byte) bool) {
 	}
 }
 
+// modify sends a change request and waits for the kernel's acknowledgement.
+func modify(typ uint16, flags uint16, body []byte) error {
+	_, err := request(typ, flags|unix.NLM_F_ACK, body)
+	return err
+}
+
 var seq atomic.Uint32
 
-// request sends one message, asking for no acknowledgement, and returns the reply to it, or the parts of a multipart one.
-func request(typ uint16, body []byte) ([]syscall.NetlinkMessage, error) {
+// request sends one message and returns the replies to it, up to the acknowledgement or the first reply when none is asked for.
+func request(typ uint16, flags uint16, body []byte) ([]syscall.NetlinkMessage, error) {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
 	if err != nil {
 		return nil, os.NewSyscallError("socket", err)
@@ -111,7 +192,7 @@ func request(typ uint16, body []byte) ([]syscall.NetlinkMessage, error) {
 	msg := make([]byte, unix.SizeofNlMsghdr, unix.SizeofNlMsghdr+len(body))
 	binary.NativeEndian.PutUint32(msg[0:], uint32(unix.SizeofNlMsghdr+len(body)))
 	binary.NativeEndian.PutUint16(msg[4:], typ)
-	binary.NativeEndian.PutUint16(msg[6:], unix.NLM_F_REQUEST)
+	binary.NativeEndian.PutUint16(msg[6:], flags|unix.NLM_F_REQUEST)
 	binary.NativeEndian.PutUint32(msg[8:], n)
 	msg = append(msg, body...)
 	if err := unix.Sendto(fd, msg, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
@@ -146,7 +227,7 @@ func request(typ uint16, body []byte) ([]syscall.NetlinkMessage, error) {
 				return replies, nil
 			}
 			replies = append(replies, m)
-			if m.Header.Flags&unix.NLM_F_MULTI == 0 {
+			if flags&unix.NLM_F_ACK == 0 && m.Header.Flags&unix.NLM_F_MULTI == 0 {
 				return replies, nil
 			}
 		}

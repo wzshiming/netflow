@@ -2,7 +2,7 @@
 
 package defaultroute
 
-import "github.com/wzshiming/netflow/defaultroute/internal/routesock"
+import "github.com/wzshiming/netflow/defaultroute/routesock"
 
 // openRouteEvents reads the routing socket, which announces every route and interface change.
 func openRouteEvents() (routeEvents, error) {
