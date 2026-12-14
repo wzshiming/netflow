@@ -416,12 +416,9 @@ const queueLen = 128
 // packetSize is the most bytes of a datagram that is queued: a datagram of an Ethernet MTU, longer than any that a server of package quic reads whole.
 const packetSize = 1472
 
-var packetPool = sync.Pool{New: func() any { return new([packetSize]byte) }}
-
-// packet is a datagram queued for a server, in a pooled buffer, and the client that sent it.
+// packet is a datagram queued for a server and the client that sent it.
 type packet struct {
-	buf  *[packetSize]byte
-	n    int
+	datagram.Queued
 	from *net.UDPAddr
 }
 
@@ -513,12 +510,12 @@ func (t *target) deliver(b []byte, from *net.UDPAddr) bool {
 	if len(b) > packetSize {
 		return false
 	}
-	buf := packetPool.Get().(*[packetSize]byte)
+	p := packet{datagram.Queue(b), from}
 	select {
-	case t.in <- packet{buf, copy(buf[:], b), from}:
+	case t.in <- p:
 		return true
 	default:
-		packetPool.Put(buf)
+		p.Release()
 		return false
 	}
 }
@@ -558,8 +555,8 @@ func (t *target) ReadFrom(b []byte) (int, net.Addr, error) {
 	}
 	select {
 	case p := <-t.in:
-		n := copy(b, p.buf[:p.n])
-		packetPool.Put(p.buf)
+		n := copy(b, p.Data)
+		p.Release()
 		return n, p.from, nil
 	case <-t.closed:
 		return 0, nil, net.ErrClosed

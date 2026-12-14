@@ -755,25 +755,6 @@ func closed(ch <-chan struct{}) bool {
 	}
 }
 
-func TestQueueCopiesADatagramIntoAPooledBufferIfItHoldsIt(t *testing.T) {
-	for _, tc := range []struct {
-		size   int
-		pooled bool
-	}{{0, true}, {1, true}, {queuedSize, true}, {queuedSize + 1, false}, {65507, false}} {
-		read := udpRelayDatagram(tc.size, 'q')
-		q := queue(read)
-		// The session reads its next datagram into the buffer the queued one was read into.
-		clear(read)
-		if want := udpRelayDatagram(tc.size, 'q'); !bytes.Equal(q.data, want) {
-			t.Errorf("queue of a datagram of %d bytes holds %d bytes that differ from it once the buffer it was read into is reused", tc.size, len(q.data))
-		}
-		if pooled := q.buf != nil; pooled != tc.pooled {
-			t.Errorf("queue of a datagram of %d bytes: pooled buffer %v, want %v", tc.size, pooled, tc.pooled)
-		}
-		q.release()
-	}
-}
-
 // A Handler with neither a DialContext nor a ListenPacket dials each target itself, with the zero net.Dialer.
 func TestNilDialContextDialsWithZeroDialer(t *testing.T) {
 	target, err := net.ListenPacket("udp4", "127.0.0.1:0")

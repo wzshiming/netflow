@@ -8,7 +8,6 @@
 package udp
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -215,37 +214,9 @@ type sessionRelay struct {
 	workers sync.WaitGroup
 }
 
-// queuedSize is the most bytes of a datagram that is queued in a pooled buffer: more than a datagram of any usual MTU takes.
-const queuedSize = 2048
-
-var queuedPool = sync.Pool{New: func() any { return new([queuedSize]byte) }}
-
-// queued is a datagram queued for its target.
-type queued struct {
-	data []byte
-	// buf is the pooled buffer that holds data, nil for a datagram too long for one.
-	buf *[queuedSize]byte
-}
-
-// queue returns a copy of datagram to queue.
-func queue(datagram []byte) queued {
-	if len(datagram) > queuedSize {
-		return queued{data: bytes.Clone(datagram)}
-	}
-	buf := queuedPool.Get().(*[queuedSize]byte)
-	return queued{data: buf[:copy(buf[:], datagram)], buf: buf}
-}
-
-// release gives the buffer of q back, once nothing reads its data any more.
-func (q queued) release() {
-	if q.buf != nil {
-		queuedPool.Put(q.buf)
-	}
-}
-
 // sessionTarget is one target of a session: the datagrams queued for it and, once dialled, its remote.
 type sessionTarget struct {
-	queue chan queued
+	queue chan datagram.Queued
 	// ctx ends when the target is dropped; remote and closed are guarded by sessionRelay.mu.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -276,12 +247,12 @@ func (s *sessionRelay) relayQueries() {
 		if tg == nil {
 			return
 		}
-		datagram := queue(buf[:n])
+		queued := datagram.Queue(buf[:n])
 		lender.Done()
 		select {
-		case tg.queue <- datagram:
+		case tg.queue <- queued:
 		default:
-			datagram.release()
+			queued.Release()
 		}
 	}
 }
@@ -304,7 +275,7 @@ func (s *sessionRelay) target(addr netip.AddrPort) *sessionTarget {
 		}
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	tg := &sessionTarget{queue: make(chan queued, s.queueLen), ctx: ctx, cancel: cancel}
+	tg := &sessionTarget{queue: make(chan datagram.Queued, s.queueLen), ctx: ctx, cancel: cancel}
 	tg.active.Store(s.clock.Add(1))
 	tg.touchIdle, tg.stopIdle = idle.After(s.idleFor, func() { s.drop(addr, tg) })
 	s.targets[addr] = tg
@@ -328,8 +299,8 @@ func (s *sessionRelay) relayTarget(addr netip.AddrPort, tg *sessionTarget) {
 	for {
 		select {
 		case datagram := <-tg.queue:
-			_, err := remote.Write(datagram.data)
-			datagram.release()
+			_, err := remote.Write(datagram.Data)
+			datagram.Release()
 			if err != nil {
 				s.failed(addr, err)
 				s.drop(addr, tg)
