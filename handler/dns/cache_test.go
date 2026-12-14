@@ -772,3 +772,64 @@ func TestCacheServesOPTOnlyToQueryThatHasOne(t *testing.T) {
 		})
 	}
 }
+
+func TestCacheAnswerSpelledAsTheReplyMatchesOneSpelledOtherwise(t *testing.T) {
+	type message = dnsmessage.Message
+	reply := testAnswer(t, func(m *message) {
+		m.Answers = []dnsmessage.Resource{testA(300)}
+		m.Authorities = []dnsmessage.Resource{testNS(120)}
+		m.Additionals = []dnsmessage.Resource{testGlue(60)}
+	})
+	c, clock := testCache(0)
+	same := testAsk(t, "example.com.", func(m *message) { m.ID = 0xbeef })
+	other := testAsk(t, "EXAMPLE.com.", func(m *message) { m.ID = 0xbeef })
+	c.put(testServer.String(), same.key, reply, time.Hour)
+	clock.pass(10 * time.Second)
+	fast, ok := c.get(testServer.String(), same.key, same.query)
+	if !ok {
+		t.Fatal("the cache does not answer the query spelled as the reply")
+	}
+	slow, ok := c.get(testServer.String(), other.key, other.query)
+	if !ok {
+		t.Fatal("the cache does not answer the query spelled otherwise")
+	}
+	want := testParse(t, slow)
+	want.Questions = testParse(t, same.query).Questions
+	if got, want := testRender(testParse(t, fast)), testRender(want); got != want {
+		t.Errorf("the cache answers the query spelled as the reply with\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestTTLOffsetsRefusesATruncatedMessage(t *testing.T) {
+	reply := testAnswer(t, func(m *dnsmessage.Message) {
+		m.Answers = []dnsmessage.Resource{testA(300)}
+		m.Authorities = []dnsmessage.Resource{testNS(120)}
+	})
+	if _, ok := ttlOffsets(reply); !ok {
+		t.Fatal("ttlOffsets refuses a whole message")
+	}
+	for n := range len(reply) {
+		if _, ok := ttlOffsets(reply[:n]); ok {
+			t.Errorf("ttlOffsets takes the first %d of %d bytes of a message", n, len(reply))
+		}
+	}
+}
+
+func BenchmarkCacheGet(b *testing.B) {
+	c := &cache{}
+	query, err := (&dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: 0x1234, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("example.com."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}},
+	}).Pack()
+	if err != nil {
+		b.Fatal(err)
+	}
+	_, k, _ := queryKey(query)
+	c.put("upstream", k, []byte(testReply), time.Hour)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, ok := c.get("upstream", k, query); !ok {
+			b.Fatal("no answer")
+		}
+	}
+}

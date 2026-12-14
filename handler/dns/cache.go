@@ -3,6 +3,7 @@ package dns
 import (
 	"bytes"
 	"cmp"
+	"encoding/binary"
 	"sync"
 	"time"
 
@@ -165,9 +166,11 @@ type origin struct {
 // refreshRetry is how long a stale entry waits after one refresh was due before the next is.
 const refreshRetry = 5 * time.Second
 
-// entry is a reply as its upstream sent it, which answers queries from stored until expires and, as stale, for the keep of its cache after; retry is when its next refresh is due.
+// entry is a reply its upstream sent, which answers queries from stored until expires and, as stale, for the keep of its cache after; retry is when its next refresh is due.
+// reply is packed anew as answer writes it, but for the ID and the TTLs, which are at ttls: a query that spells its question as reply does gets a copy of it with those set.
 type entry struct {
 	reply                  []byte
+	ttls                   []int
 	stored, expires, retry time.Time
 }
 
@@ -200,6 +203,10 @@ func (c *cache) put(upstream string, k key, reply []byte, life time.Duration) {
 			}
 		}
 	}
+	packed, ttls, ok := template(&m, k)
+	if !ok {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	at := origin{upstream, k}
@@ -211,7 +218,7 @@ func (c *cache) put(upstream string, k key, reply []byte, life time.Duration) {
 		c.entries = make(map[origin]entry)
 	}
 	now := c.clock()
-	c.entries[at] = entry{reply: bytes.Clone(reply), stored: now, expires: now.Add(life)}
+	c.entries[at] = entry{reply: packed, ttls: ttls, stored: now, expires: now.Add(life)}
 }
 
 // held returns the entry at and the time, unless c keeps none there or the clock was set back to before c kept it, which drops it; the caller holds c.mu.
@@ -234,7 +241,7 @@ func (c *cache) get(upstream string, k key, query []byte) ([]byte, bool) {
 	if !ok || !now.Before(e.expires) {
 		return nil, false
 	}
-	return e.answer(k, query, now)
+	return e.answer(query, now)
 }
 
 // stale answers query as get does, with TTLs of 0, from a reply whose lifetime has passed for no longer than c keeps it; due tells the caller to ask upstream for a new one, which it does of one entry once in refreshRetry.
@@ -253,35 +260,100 @@ func (c *cache) stale(upstream string, k key, query []byte) (reply []byte, due, 
 	if !ok {
 		return nil, false, false
 	}
-	reply, ok = e.answer(k, query, now)
+	reply, ok = e.answer(query, now)
 	return reply, due && ok, ok
 }
 
-// answer returns the reply of e for query, of key k, at now.
-func (e entry) answer(k key, query []byte, now time.Time) ([]byte, bool) {
-	var m dnsmessage.Message
-	var p dnsmessage.Parser
-	// put saw e.reply unpack, and queryKey, which gave k, the header and the question of query parse.
-	m.Unpack(e.reply)
-	h, _ := p.Start(query)
-	q, _ := p.Question()
-	m.ID, m.Questions = h.ID, []dnsmessage.Question{q}
-	age := uint32(now.Sub(e.stored) / time.Second)
+// template returns m, unpacked from a reply to a query of key k, packed as answer writes it for such a query, with the offsets of the TTLs of its records but the OPT.
+func template(m *dnsmessage.Message, k key) (packed []byte, ttls []int, ok bool) {
 	for _, section := range []*[]dnsmessage.Resource{&m.Answers, &m.Authorities, &m.Additionals} {
 		records := (*section)[:0]
 		for _, r := range *section {
-			switch {
-			case r.Header.Type != dnsmessage.TypeOPT:
-				r.Header.TTL -= min(r.Header.TTL, age)
-			case k.edns:
+			if r.Header.Type == dnsmessage.TypeOPT {
+				if !k.edns {
+					continue
+				}
 				// The TTL field of an OPT record holds flags, and its options are what the upstream told another query.
 				r.Body = &dnsmessage.OPTResource{}
-			default:
-				continue
 			}
 			records = append(records, r)
 		}
 		*section = records
+	}
+	packed, err := m.Pack()
+	if err != nil {
+		return nil, nil, false
+	}
+	ttls, ok = ttlOffsets(packed)
+	return packed, ttls, ok
+}
+
+// ttlOffsets returns the offsets of the TTLs of the records of msg, a DNS message of one question, but those of the OPT records.
+func ttlOffsets(msg []byte) ([]int, bool) {
+	if len(msg) < 12 || binary.BigEndian.Uint16(msg[4:]) != 1 {
+		return nil, false
+	}
+	records := int(binary.BigEndian.Uint16(msg[6:])) + int(binary.BigEndian.Uint16(msg[8:])) + int(binary.BigEndian.Uint16(msg[10:]))
+	off, ok := skipName(msg, 12)
+	if !ok || off+4 > len(msg) {
+		return nil, false
+	}
+	off += 4
+	ttls := make([]int, 0, records)
+	for range records {
+		if off, ok = skipName(msg, off); !ok || off+10 > len(msg) {
+			return nil, false
+		}
+		if dnsmessage.Type(binary.BigEndian.Uint16(msg[off:])) != dnsmessage.TypeOPT {
+			ttls = append(ttls, off+4)
+		}
+		off += 10 + int(binary.BigEndian.Uint16(msg[off+8:]))
+	}
+	return ttls, off == len(msg)
+}
+
+// skipName returns the offset past the name at off in msg.
+func skipName(msg []byte, off int) (int, bool) {
+	for off < len(msg) {
+		switch n := int(msg[off]); {
+		case n == 0:
+			return off + 1, true
+		case n&0xc0 == 0xc0:
+			return off + 2, off+2 <= len(msg)
+		case n&0xc0 != 0:
+			return 0, false
+		default:
+			off += 1 + n
+		}
+	}
+	return 0, false
+}
+
+// answer returns the reply of e for query, of key k, at now: a copy of e.reply with the ID of query and its TTLs less the whole seconds e was kept, if query spells its question as e.reply does, else e.reply unpacked and packed anew with the question of query, whose spelling the names e.reply compresses against its question would not keep.
+func (e entry) answer(query []byte, now time.Time) ([]byte, bool) {
+	age := uint32(now.Sub(e.stored) / time.Second)
+	if end, ok := skipName(query, 12); ok && end+4 <= len(query) && end+4 <= len(e.reply) && bytes.Equal(query[12:end+4], e.reply[12:end+4]) {
+		reply := bytes.Clone(e.reply)
+		copy(reply, query[:2])
+		for _, off := range e.ttls {
+			ttl := binary.BigEndian.Uint32(reply[off:])
+			binary.BigEndian.PutUint32(reply[off:], ttl-min(ttl, age))
+		}
+		return reply, true
+	}
+	var m dnsmessage.Message
+	var p dnsmessage.Parser
+	// put saw e.reply unpack, and queryKey the header and the question of query parse.
+	m.Unpack(e.reply)
+	h, _ := p.Start(query)
+	q, _ := p.Question()
+	m.ID, m.Questions = h.ID, []dnsmessage.Question{q}
+	for _, section := range [][]dnsmessage.Resource{m.Answers, m.Authorities, m.Additionals} {
+		for i, r := range section {
+			if r.Header.Type != dnsmessage.TypeOPT {
+				section[i].Header.TTL -= min(r.Header.TTL, age)
+			}
+		}
 	}
 	reply, err := m.Pack()
 	return reply, err == nil
