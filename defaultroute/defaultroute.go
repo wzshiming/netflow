@@ -1,6 +1,9 @@
 // Package defaultroute reports which interface holds the default route of a
 // network, and when that changes: a move to another network takes the
 // connections of the one before with it.
+//
+// It is a module of its own, which a program that keeps its sockets on the
+// default interface requires without the rest of netflow.
 package defaultroute
 
 import (

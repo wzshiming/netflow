@@ -19,8 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        # handler/quic is a module of its own, which keeps quic-go out of netflow.
-        module: [., handler/quic]
+        # handler/quic is a module of its own, which keeps quic-go out of netflow,
+        # and netset and defaultroute are, for programs that need them alone.
+        module: [., handler/quic, netset, defaultroute]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
@@ -67,7 +68,7 @@ jobs:
       - name: Staticcheck
         run: |
           status=0
-          for module in . handler/quic; do
+          for module in . handler/quic netset defaultroute; do
             for goos in linux darwin windows; do
               echo "::group::$module $goos"
               (cd $module && GOOS=$goos staticcheck ./...) || status=1

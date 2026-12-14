@@ -22,4 +22,8 @@ require (
 // requires, or a later one. That netflow must be one without handler/quic,
 // which would hold the package too, and must have the internal packages as
 // the handler uses them: raise it when they change.
-replace github.com/wzshiming/netflow => ../..
+replace (
+	github.com/wzshiming/netflow => ../..
+	github.com/wzshiming/netflow/defaultroute => ../../defaultroute
+	github.com/wzshiming/netflow/netset => ../../netset
+)

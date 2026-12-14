@@ -1,7 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directories: [/, /handler/quic]
+    directories: [/, /handler/quic, /netset, /defaultroute]
     schedule:
       interval: weekly
     groups:

@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/wzshiming/netflow/internal/netlink"
+	"github.com/wzshiming/netflow/defaultroute/internal/netlink"
 )
 
 const (
