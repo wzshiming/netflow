@@ -77,7 +77,7 @@ func testServeUDP(t *testing.T, dnsServers, target, until string) string {
 }
 
 // testServeLogged serves f with the handler of the space-separated DNS servers of dnsServers, through dial and listen functions that all fail, until it logged until, and returns what it logged once ServeFlow returned.
-func testServeLogged(t *testing.T, dnsServers string, f *flowtest.Flow, until string) string {
+func testServeLogged(t *testing.T, dnsServers string, f flowtest.Flow, until string) string {
 	logged := testCaptureLog(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})

@@ -110,7 +110,7 @@ func (c *clientSocket) SetWriteDeadline(time.Time) error { return nil }
 
 // testEnv is a Handler serving one session: transport is the QUIC transport of its client, on the one socket of the session.
 type testEnv struct {
-	flow      *flowtest.Flow
+	flow      flowtest.Flow
 	session   *flowtest.Session
 	socket    *clientSocket
 	transport *quic.Transport

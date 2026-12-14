@@ -36,7 +36,7 @@ type dialRecord struct {
 
 // fakeDialer records its dials and answers each with conn, or with err when set.
 type fakeDialer struct {
-	flow *flowtest.Flow
+	flow flowtest.Flow
 	conn net.Conn
 	err  error
 	// reject has flow rejected before the dial answers, as the stack may while a dial is slow.
@@ -137,7 +137,7 @@ func loopbackPair(t *testing.T) (conn, peer *net.TCPConn) {
 
 // testEnv is a Handler serving one flow whose conn is a loopback TCP conn.
 type testEnv struct {
-	flow   *flowtest.Flow
+	flow   flowtest.Flow
 	dialer *fakeDialer
 	// accepted is the flow's conn, as Accept returns it; client is the client's end of it.
 	accepted, client *net.TCPConn

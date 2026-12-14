@@ -10,7 +10,7 @@ import (
 	"github.com/wzshiming/netflow/flowtest"
 )
 
-var _ netflow.Flow = (*flowtest.Flow)(nil)
+var _ netflow.Flow = flowtest.Flow(nil)
 
 var (
 	testClient = netip.MustParseAddrPort("10.0.0.2:40000")
@@ -18,7 +18,7 @@ var (
 	testOther  = netip.MustParseAddrPort("10.0.0.54:53")
 )
 
-func testPipeFlow(t *testing.T) (*flowtest.Flow, net.Conn) {
+func testPipeFlow(t *testing.T) (flowtest.Flow, net.Conn) {
 	t.Helper()
 	a, b := net.Pipe()
 	t.Cleanup(func() {
@@ -116,25 +116,21 @@ func TestFlowNotRefusedAfterAccept(t *testing.T) {
 	}
 }
 
-func TestFlowAcceptOfAnotherNetworkFailsWithoutAnswering(t *testing.T) {
-	f := flowtest.NewFlow("udp", testTarget, testClient, flowtest.NewSession(testClient, testTarget))
-	if _, err := f.AcceptTCP(); err == nil {
-		t.Fatal("AcceptTCP of a udp flow succeeded")
-	}
-	if _, err := f.AcceptICMP(); err == nil {
-		t.Fatal("AcceptICMP of a udp flow succeeded")
-	}
-	if f.Accepted() || f.Rejected() {
-		t.Fatal("an accept of another network answered the flow")
-	}
-	if _, err := f.AcceptUDP(); err != nil {
-		t.Fatalf("AcceptUDP: %v", err)
+func TestFlowIsTheFlowOfItsNetwork(t *testing.T) {
+	for _, network := range []string{"tcp", "udp", "icmp", "unix"} {
+		f := flowtest.NewFlow(network, testTarget, testClient, nil)
+		_, tcp := netflow.AsTCP(f)
+		_, udp := netflow.AsUDP(f)
+		_, icmp := netflow.AsICMP(f)
+		if tcp != (network == "tcp") || udp != (network == "udp") || icmp != (network == "icmp") {
+			t.Errorf("a %s flow is a TCPFlow %v, a UDPFlow %v, an ICMPFlow %v; want the flow of its network alone", network, tcp, udp, icmp)
+		}
 	}
 }
 
 func TestFlowAcceptTCPGivesTheConnTheMethodsItLacks(t *testing.T) {
 	f, _ := testPipeFlow(t)
-	tc, err := f.AcceptTCP()
+	tc, err := f.(netflow.TCPFlow).AcceptTCP()
 	if err != nil {
 		t.Fatalf("AcceptTCP: %v", err)
 	}

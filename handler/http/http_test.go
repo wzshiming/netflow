@@ -31,7 +31,7 @@ func (addressedConn) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(test
 
 // testEnv is a Handler serving one flow: client is the client's end of its conn.
 type testEnv struct {
-	flow   *flowtest.Flow
+	flow   flowtest.Flow
 	client net.Conn
 	cancel context.CancelFunc
 	done   chan struct{}

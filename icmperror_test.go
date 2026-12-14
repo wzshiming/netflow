@@ -14,7 +14,7 @@ import (
 	"github.com/wzshiming/netflow/flowtest"
 )
 
-func newTestFlow(network string) *flowtest.Flow {
+func newTestFlow(network string) flowtest.Flow {
 	return flowtest.NewFlow(network, netip.MustParseAddrPort("192.0.2.1:443"), netip.MustParseAddrPort("10.0.0.2:40000"), nil)
 }
 

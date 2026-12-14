@@ -77,7 +77,7 @@ func (s *fakeSocket) Close() error {
 
 // testEnv is one ServeFlow of a Handler on an "icmp" flow whose conn is one end of a pipe and whose socket is a fake.
 type testEnv struct {
-	flow   *flowtest.Flow
+	flow   flowtest.Flow
 	client net.Conn
 	socket *fakeSocket
 	// icmpErrors receives the error of each WriteICMP of the conn of the flow.
