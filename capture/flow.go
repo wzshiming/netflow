@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
-	"github.com/wzshiming/netflow/flowlog"
 	"github.com/wzshiming/netflow/internal/flowconn"
 )
 
@@ -186,7 +185,7 @@ func (f *Flow) end() {
 //
 // Serve runs h on the calling goroutine; a capture that serves its flows at
 // once calls it with go.
-func Serve(ctx context.Context, h netflow.Handler, f *Flow, answerTimeout time.Duration, logger flowlog.Logger) {
+func Serve(ctx context.Context, h netflow.Handler, f *Flow, answerTimeout time.Duration, logger netflow.Logger) {
 	if l, ok := logger.(*log.Logger); ok && l == nil {
 		logger = nil
 	}
