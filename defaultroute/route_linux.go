@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/wzshiming/netflow/defaultroute/internal/netlink"
+	"github.com/wzshiming/netflow/defaultroute/netlink"
 )
 
 // lookupInterface returns the interface holding the family's default route, or ErrNoDefaultRoute when there is none.

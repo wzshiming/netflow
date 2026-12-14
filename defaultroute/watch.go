@@ -13,7 +13,7 @@ import (
 // routeEvents is a subscription to the OS's route and interface change events.
 type routeEvents interface {
 	// Wait blocks until the next event, or a burst of them, arrives; an error ends the subscription for good.
-	// The Monitors of internal/netlink and internal/routesock are such subscriptions.
+	// The Monitors of packages netlink and routesock are such subscriptions.
 	Wait() error
 }
 
