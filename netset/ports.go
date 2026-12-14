@@ -26,7 +26,7 @@ func (r PortRange) Contains(port uint16) bool {
 }
 
 // String returns r as "First..Last", or as the port alone if it has one: the
-// form ParsePorts and package rule read.
+// form package rule reads.
 func (r PortRange) String() string {
 	if r.First == r.Last {
 		return strconv.Itoa(int(r.First))
@@ -44,45 +44,10 @@ type Ports struct {
 	list []PortRange
 }
 
-// AllPorts returns the set of every port, 0 to 65535.
-func AllPorts() Ports {
-	return Ports{[]PortRange{{0, 65535}}}
-}
-
 // PortsOf returns the set of the ports of ranges. They may overlap or lie next
 // to one another; the invalid ones are skipped. The slice is not modified.
 func PortsOf(ranges ...PortRange) Ports {
 	return Ports{mergeRanges(ranges)}
-}
-
-// ParsePorts parses a set of ports written as comma-separated ports and
-// ranges, a range written with ".." between its first and its last port, such
-// as "80,443,8000..8999", as package rule writes them. Spaces around each are ignored, and the
-// empty string is the empty set.
-func ParsePorts(s string) (Ports, error) {
-	if strings.TrimSpace(s) == "" {
-		return Ports{}, nil
-	}
-	var ranges []PortRange
-	for part := range strings.SplitSeq(s, ",") {
-		part = strings.TrimSpace(part)
-		first, last, isRange := strings.Cut(part, "..")
-		f, err := strconv.ParseUint(strings.TrimSpace(first), 10, 16)
-		if err != nil {
-			return Ports{}, fmt.Errorf("netset: port %q: want 0 to 65535", first)
-		}
-		l := f
-		if isRange {
-			if l, err = strconv.ParseUint(strings.TrimSpace(last), 10, 16); err != nil {
-				return Ports{}, fmt.Errorf("netset: port %q: want 0 to 65535", last)
-			}
-			if l < f {
-				return Ports{}, fmt.Errorf("netset: port range %q: first above last", part)
-			}
-		}
-		ranges = append(ranges, PortRange{uint16(f), uint16(l)})
-	}
-	return PortsOf(ranges...), nil
 }
 
 // Ranges returns the ranges of s in its simplest form, in a new slice.
@@ -95,12 +60,8 @@ func (s Ports) IsEmpty() bool {
 	return len(s.list) == 0
 }
 
-// Equal reports whether s and t hold the same ports.
-func (s Ports) Equal(t Ports) bool {
-	return slices.Equal(s.list, t.list)
-}
-
-// String returns the ranges of s, separated by commas, as ParsePorts reads them.
+// String returns the ranges of s, separated by commas, as package rule reads
+// them.
 func (s Ports) String() string {
 	parts := make([]string, len(s.list))
 	for i, r := range s.list {
@@ -117,58 +78,10 @@ func (s Ports) Contains(port uint16) bool {
 	return i < len(s.list) && s.list[i].First <= port
 }
 
-// ContainsRange reports whether s holds every port of r; it reports false for
-// an invalid r.
-func (s Ports) ContainsRange(r PortRange) bool {
-	if !r.IsValid() {
-		return false
-	}
-	// No two ranges of s are next to one another, so a range s holds whole lies within one.
-	i := s.firstNotBefore(r.First)
-	return i < len(s.list) && s.list[i].First <= r.First && r.Last <= s.list[i].Last
-}
-
-// Overlaps reports whether s holds a port of r; it reports false for an
-// invalid r.
-func (s Ports) Overlaps(r PortRange) bool {
-	if !r.IsValid() {
-		return false
-	}
-	i := s.firstNotBefore(r.First)
-	return i < len(s.list) && s.list[i].First <= r.Last
-}
-
 // firstNotBefore returns the index of the first range of s that does not end
 // before port, len(s.list) if none.
 func (s Ports) firstNotBefore(port uint16) int {
 	return sort.Search(len(s.list), func(i int) bool { return s.list[i].Last >= port })
-}
-
-// Union returns the set of the ports in s or in any of others.
-func (s Ports) Union(others ...Ports) Ports {
-	lists := [][]PortRange{s.list}
-	for _, t := range others {
-		lists = append(lists, t.list)
-	}
-	return Ports{mergeRanges(slices.Concat(lists...))}
-}
-
-// Intersection returns the set of the ports in both s and t.
-func (s Ports) Intersection(t Ports) Ports {
-	var both []PortRange
-	for i, j := 0, 0; i < len(s.list) && j < len(t.list); {
-		a, b := s.list[i], t.list[j]
-		if first, last := max(a.First, b.First), min(a.Last, b.Last); first <= last {
-			both = append(both, PortRange{first, last})
-		}
-		// The range that ends first overlaps nothing further of the other set.
-		if a.Last < b.Last {
-			i++
-		} else {
-			j++
-		}
-	}
-	return Ports{both}
 }
 
 // Difference returns the set of the ports of s that are not in t.

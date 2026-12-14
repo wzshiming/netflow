@@ -59,15 +59,9 @@ func TestPortsIsWhatOneBitPerPortTells(t *testing.T) {
 		if got, want := a.Ranges(), bx.ranges(); !slices.Equal(got, want) {
 			t.Fatalf("PortsOf(%v) = %v, want %v", x, got, want)
 		}
-		var union, both, left portBits
+		var left portBits
 		for p := range bx {
-			union[p], both[p], left[p] = bx[p] || by[p], bx[p] && by[p], bx[p] && !by[p]
-		}
-		if got, want := a.Union(b).Ranges(), union.ranges(); !slices.Equal(got, want) {
-			t.Fatalf("%v.Union(%v) = %v, want %v", a, b, got, want)
-		}
-		if got, want := a.Intersection(b).Ranges(), both.ranges(); !slices.Equal(got, want) {
-			t.Fatalf("%v.Intersection(%v) = %v, want %v", a, b, got, want)
+			left[p] = bx[p] && !by[p]
 		}
 		if got, want := a.Difference(b).Ranges(), left.ranges(); !slices.Equal(got, want) {
 			t.Fatalf("%v.Difference(%v) = %v, want %v", a, b, got, want)
@@ -77,16 +71,6 @@ func TestPortsIsWhatOneBitPerPortTells(t *testing.T) {
 			if got := a.Contains(p); got != bx[p] {
 				t.Fatalf("%v.Contains(%d) = %v, want %v", a, p, got, bx[p])
 			}
-			all, any := r.IsValid(), false
-			for q := int(r.First); q <= int(r.Last); q++ {
-				all, any = all && bx[q], any || bx[q]
-			}
-			if got := a.ContainsRange(r); got != all {
-				t.Fatalf("%v.ContainsRange(%v) = %v, want %v", a, r, got, all)
-			}
-			if got := a.Overlaps(r); got != any {
-				t.Fatalf("%v.Overlaps(%v) = %v, want %v", a, r, got, any)
-			}
 		}
 	}
 }
@@ -95,42 +79,19 @@ func slicesValid(rs []PortRange) []PortRange {
 	return slices.DeleteFunc(slices.Clone(rs), func(r PortRange) bool { return !r.IsValid() })
 }
 
-func TestParsePorts(t *testing.T) {
-	for _, tc := range []struct {
-		in, want string
-	}{
-		{"", ""},
-		{" ", ""},
-		{"80", "80"},
-		{"443, 80 ,81..90", "80..90,443"},
-		{"0..65535,22", "0..65535"},
-		{"10 .. 20", "10..20"},
-	} {
-		got, err := ParsePorts(tc.in)
-		if err != nil || got.String() != tc.want {
-			t.Errorf("ParsePorts(%q) = %v, %v, want %s", tc.in, got, err, tc.want)
-		}
-		if again, err := ParsePorts(got.String()); err != nil || !again.Equal(got) {
-			t.Errorf("ParsePorts(%q) = %v, %v, want %v", got.String(), again, err, got)
-		}
-	}
-	for _, in := range []string{"x", "65536", "-1", "80,", "20..10", "1..2..3", "80..", "8000-8999"} {
-		if got, err := ParsePorts(in); err == nil {
-			t.Errorf("ParsePorts(%q) = %v, want an error", in, got)
-		}
-	}
-}
-
 func TestPortsEmptyAndAll(t *testing.T) {
 	var none Ports
-	if !none.IsEmpty() || none.Contains(0) || none.Overlaps(AllPorts().Ranges()[0]) || none.String() != "" {
+	if !none.IsEmpty() || none.Contains(0) || none.String() != "" {
 		t.Errorf("the zero Ports is not the empty set")
 	}
-	all := AllPorts()
-	if !all.Contains(0) || !all.Contains(65535) || !all.Difference(all).IsEmpty() || !all.Difference(none).Equal(all) {
-		t.Errorf("AllPorts is not every port")
+	all := PortsOf(PortRange{0, 65535})
+	if !all.Contains(0) || !all.Contains(65535) || !all.Difference(all).IsEmpty() || all.Difference(none).String() != "0..65535" {
+		t.Errorf("all the ports are not every port")
 	}
-	if PortsOf(PortRange{5, 4}).IsEmpty() != true || all.ContainsRange(PortRange{5, 4}) {
+	if !PortsOf(PortRange{5, 4}).IsEmpty() {
 		t.Errorf("an invalid range counts")
+	}
+	if got := PortsOf(PortRange{443, 443}, PortRange{80, 80}, PortRange{81, 90}).String(); got != "80..90,443" {
+		t.Errorf("String = %q, want 80..90,443", got)
 	}
 }
