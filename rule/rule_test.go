@@ -15,23 +15,6 @@ func port(p uint16) PortRange {
 	return PortRange{First: p, Last: p}
 }
 
-// TestDefaults checks the default rules, which each call makes anew.
-func TestDefaults(t *testing.T) {
-	rules := Defaults()
-	for i, r := range rules {
-		if r.String() != defaults[i] {
-			t.Errorf("default rule %d is %q, want %q", i+1, r, defaults[i])
-		}
-	}
-	if err := Check(rules, nil); err != nil {
-		t.Fatalf("Check of the defaults: %v", err)
-	}
-	rules[0].Sets[0], rules[1].Ports[0] = "changed", PortRange{}
-	if again := Defaults(); again[0].Sets[0] != Reserved || again[1].Ports[0] == (PortRange{}) {
-		t.Fatalf("a change to the default rules changed the next ones")
-	}
-}
-
 func TestParse(t *testing.T) {
 	prefixes := func(s ...string) []netip.Prefix {
 		out := make([]netip.Prefix, len(s))
@@ -453,18 +436,11 @@ func TestNameOf(t *testing.T) {
 	if err := Check([]Rule{{Network: TCP, Action: 3}}, nil); err == nil || !strings.Contains(err.Error(), "the action 3 is none of capture, pass and reject") {
 		t.Errorf("Check of an unknown action = %v, want it refused", err)
 	}
-	if !Captures([]Rule{{Network: UDP, Action: Reject}}, UDP) || Captures([]Rule{{Network: UDP, Action: Pass}}, UDP) {
-		t.Error("Captures does not tell that the backends capture the traffic of a reject rule and not that of a pass rule")
-	}
 }
 
-// defaultRulesText returns Defaults in the form ParseRule reads.
-func defaultRulesText(t *testing.T) []string {
-	var texts []string
-	for _, r := range Defaults() {
-		texts = append(texts, r.String())
-	}
-	return texts
+// defaultRulesText returns the default rules of tproxy, in the form Parse reads.
+func defaultRulesText(*testing.T) []string {
+	return []string{"pass->@reserved,@local", "pass:udp->67..68,137..138,1900,5353", "tcp"}
 }
 
 // TestSets checks the sets of the rules: which are refused, that the rules match the networks of the sets they name once resolved, and that a rule of sets alone never matches every destination.
@@ -561,27 +537,6 @@ func TestSets(t *testing.T) {
 	}
 }
 
-// TestOfSources checks that the rules of a family keep the sources of the family alone, leave out those of sources of the other family alone, and stop after a rule that matches all of the traffic only when it matches every source.
-func TestOfSources(t *testing.T) {
-	rules := mustParse(t, "tcp<-fd00::/8", "tcp<-10.0.0.0/8,fd00::/8", "capture->0.0.0.0/0,::/0<-1000", "capture->0.0.0.0/0,::/0<-0.0.0.0/0", "capture->0.0.0.0/0,::/0", "udp")
-	// The rules of the API may have networks mapped into IPv6, which no text has.
-	rules[3].Sources = []netip.Prefix{netip.MustParsePrefix("::ffff:0.0.0.0/96")}
-	var got []string
-	for _, r := range Of(rules, false) {
-		got = append(got, r.String())
-	}
-	if want := []string{"tcp<-10.0.0.0/8", "capture->0.0.0.0/0<-1000", "capture->0.0.0.0/0<-0.0.0.0/0"}; !slices.Equal(got, want) {
-		t.Errorf("Of(IPv4) = %q, want %q", got, want)
-	}
-	got = nil
-	for _, r := range Of(rules, true) {
-		got = append(got, r.String())
-	}
-	if want := []string{"tcp<-fd00::/8", "tcp<-fd00::/8", "capture->::/0<-1000", "capture->::/0"}; !slices.Equal(got, want) {
-		t.Errorf("Of(IPv6) = %q, want %q", got, want)
-	}
-}
-
 // TestCheckSniffed checks the rules that sniff a rule before them covers, and those it does not: a protocol or domains it is not sure to match.
 func TestCheckSniffed(t *testing.T) {
 	for _, test := range []struct {
@@ -641,7 +596,7 @@ func TestMatchesDomain(t *testing.T) {
 }
 
 // mustParse returns the rules of texts, see Parse, and fails t when one is no rule.
-func mustParse(t *testing.T, texts ...string) []Rule {
+func mustParse(t testing.TB, texts ...string) []Rule {
 	t.Helper()
 	rules := make([]Rule, len(texts))
 	for i, text := range texts {

@@ -16,8 +16,8 @@ import (
 // that of a reject rule is rejected, and that of a pass rule, or that no rule matches, is served by Pass, which relays it to its target off the capture, see Unmatched.
 // A flow whose rule depends on its protocol or its domain, see Matcher.Find, is accepted and sniffed first, within SniffTimeout, by a sniff.Handler, and its ctx carries the domain found, see netflow.Domain.
 //
-// A capture whose backend cannot tell the target of a flow hands it with an unspecified address and the port it was sent to: such a flow is matched by its port, its source and what sniffing finds, see Matcher.OfPort,
-// and served by Capture unless a reject rule takes it, since it cannot be relayed.
+// A capture whose backend cannot tell the target of a flow hands it with an unspecified address and the port it was sent to: OfPort finds the rule of such a flow,
+// which is served by Capture unless a reject rule takes it, since it cannot be relayed.
 //
 // The flows of a network of no rule, ICMP, are served by Capture as they are.
 //
@@ -36,6 +36,9 @@ type Handler struct {
 	// Unmatched serves a flow of a known target that no rule is found to capture or reject before it is sniffed, as one whose source is not known, which no rule of sources matches; nil serves it by Pass.
 	// A capture that took the traffic by the rules already, matching it by addresses and ports alone, hands it the handler of the capture rules, so that only the flows sniffing found the rules let through are served by Pass.
 	Unmatched netflow.Handler
+	// OfPort returns the rule of the rules of m that takes t, a flow whose target is not known, only the port it was sent to, a capture or a reject rule, and whether one does, unless t is to be sniffed first, which sniff reports, as Matcher.Find does; it is asked again once t is sniffed.
+	// nil takes no rule for such a flow.
+	OfPort func(m *Matcher, t Traffic) (r Rule, ok, sniff bool)
 	// IsLocal reports whether an address is one of the machine, which a rule of @local matches; nil takes the addresses of the interfaces of the machine, listed at most once a second.
 	IsLocal func(netip.Addr) bool
 
@@ -56,7 +59,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		return
 	}
 	t, known := h.traffic(m, f)
-	r, ok, sniffs := ruleOf(m, t, known)
+	r, ok, sniffs := h.ruleOf(m, t, known)
 	if sniffs {
 		h.sniff().ServeFlow(context.WithValue(ctx, sniffingKey{}, sniffing{m, t, known}), f)
 		return
@@ -75,7 +78,7 @@ func (h *Handler) RuleOf(f netflow.Flow) (r Rule, ok, sniffs bool) {
 		return Rule{}, false, false
 	}
 	t, known := h.traffic(m, f)
-	return ruleOf(m, t, known)
+	return h.ruleOf(m, t, known)
 }
 
 // serve serves f by r, the rule that captured or rejected it when ok, see ruleOf; sniffed tells whether f was sniffed.
@@ -117,7 +120,7 @@ func (h *Handler) sniff() *sniff.Handler {
 				// A flow that could not be read tells nothing either.
 				s.t.Protocol = Unknown
 			}
-			r, ok, _ := ruleOf(s.m, s.t, s.known)
+			r, ok, _ := h.ruleOf(s.m, s.t, s.known)
 			h.serve(ctx, f, r, ok, s.known, true)
 		})}
 	})
@@ -155,10 +158,13 @@ func (h *Handler) traffic(m *Matcher, f netflow.Flow) (Traffic, bool) {
 }
 
 // ruleOf returns the rule of m that captured t, a capture or a reject rule, and whether it knows one, unless t is to be sniffed first, which sniff reports, see Matcher.Find.
-// A flow whose target is not known, known false, is matched by its port, its source and what sniffing found, see Matcher.OfPort.
-func ruleOf(m *Matcher, t Traffic, known bool) (r Rule, ok, sniff bool) {
+// A flow whose target is not known, known false, is matched by OfPort.
+func (h *Handler) ruleOf(m *Matcher, t Traffic, known bool) (r Rule, ok, sniff bool) {
 	if !known {
-		return m.OfPort(t)
+		if h.OfPort == nil {
+			return Rule{}, false, false
+		}
+		return h.OfPort(m, t)
 	}
 	r, ok, sniff = m.Find(t)
 	if !ok || !r.Action.Captures() {

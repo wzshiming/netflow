@@ -83,10 +83,9 @@ func TestHandlerDecidesByTheFirstRule(t *testing.T) {
 		{"udp", "8.8.8.8:123", "", "pass", "", false},
 		// ICMP is no traffic of a rule.
 		{"icmp", "10.0.0.1:0", "", "capture", "", false},
-		// The target of the flow is not known: it is matched by its port, and cannot be relayed.
-		{"udp", "0.0.0.0:443", "", "", "", true},
-		{"udp", "0.0.0.0:53", "", "capture", "dns", false},
-		{"udp", "0.0.0.0:123", "", "capture", "", false},
+		// The target of the flow is not known: without OfPort no rule takes it, and it cannot be relayed.
+		{"udp", "0.0.0.0:443", "", "capture", "", false},
+		{"udp", "0.0.0.0:53", "", "capture", "", false},
 	} {
 		if test.client == "" {
 			test.client = "198.18.0.1:50000"
@@ -190,6 +189,11 @@ func TestHandlerSniffs(t *testing.T) {
 		Capture:      s.handler("capture"),
 		Pass:         s.handler("pass"),
 		SniffTimeout: 200 * time.Millisecond,
+		// The rule of a flow of an unknown target is the one Find takes it for, by its port.
+		OfPort: func(m *Matcher, t Traffic) (Rule, bool, bool) {
+			r, ok, sniff := m.Find(t)
+			return r, ok && r.Action.Captures(), sniff
+		},
 	}
 	hello := func(name string) func(net.Conn) {
 		return func(c net.Conn) { tls.Client(c, &tls.Config{ServerName: name}).Handshake() }

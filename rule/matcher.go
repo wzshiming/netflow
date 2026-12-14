@@ -117,48 +117,6 @@ func (m *Matcher) matchesAddr(i int, t Traffic) bool {
 	return m.any[i] || (r.Local && t.Local) || m.dsts[i].Contains(t.Dst.Addr().Unmap())
 }
 
-// OfPort returns the rule of m that captured t, whose destination address is not known, only its port, and whether it knows one, unless t is to be sniffed first, which sniff reports, as Find does.
-// The rules that match the network, the port and the source of t are taken in their order, until one is sure to match it whatever its address: one of every destination, or of a domain of t. Of those, one that captures is taken first, which leaves the doubt to the handler, then one that lets t through, and one that rejects it last. A rule that would only match t by its address is no less likely than another, but one that lets the traffic through and sniffs nothing is left out: the backends match it, they would have left t alone. A rule of a protocol, or of domains alone, matches t that was sniffed and has them; t is to be sniffed when such a rule comes before the one that is sure to match it, and no capture rule.
-// A rule that lets t through is not returned: ok is false then, as for no rule.
-func (m *Matcher) OfPort(t Traffic) (r Rule, ok, sniff bool) {
-	sniffed := t.Protocol != AnyProtocol || t.Domain != ""
-	reject := -1
-	pass := false
-	for i := range m.rules {
-		if !m.matchesPort(i, t) || !m.matchesSource(i, t) {
-			continue
-		}
-		r := &m.rules[i]
-		if !sniffed && r.Sniffs() {
-			return Rule{}, false, true
-		}
-		if !protocolMatches(r.Protocol, t.Protocol) {
-			continue
-		}
-		sure := m.any[i] || matchesDomains(r.Domains, t.Domain)
-		if !sure && (len(r.Destinations) == 0 && !r.Local || r.Action == Pass && !r.Sniffs()) {
-			continue
-		}
-		switch r.Action {
-		case Capture:
-			return *r, true, false
-		case Reject:
-			if reject < 0 {
-				reject = i
-			}
-		case Pass:
-			pass = true
-		}
-		if sure {
-			break
-		}
-	}
-	if pass || reject < 0 {
-		return Rule{}, false, false
-	}
-	return m.rules[reject], true, false
-}
-
 // matchesPort reports whether the rule i of m matches the network and the destination port of t.
 func (m *Matcher) matchesPort(i int, t Traffic) bool {
 	r := &m.rules[i]
