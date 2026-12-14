@@ -1,4 +1,4 @@
-package tracker_test
+package relay
 
 import (
 	"bytes"
@@ -10,7 +10,6 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/flowlog"
-	"github.com/wzshiming/netflow/tracker"
 )
 
 // A tracker and flowlog wrap the same dial, each doing its part, and the conn
@@ -23,7 +22,7 @@ func TestTrackerAndFlowlogCompose(t *testing.T) {
 	defer ln.Close()
 
 	var logs bytes.Buffer
-	var conns tracker.Tracker
+	var conns tracker
 	var d net.Dialer
 	dial := conns.DialContext(flowlog.DialContext(d.DialContext, log.New(&logs, "", 0)))
 

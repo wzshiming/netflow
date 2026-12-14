@@ -35,7 +35,6 @@ import (
 	"github.com/wzshiming/netflow/handler/tcp"
 	"github.com/wzshiming/netflow/handler/udp"
 	"github.com/wzshiming/netflow/sniff"
-	"github.com/wzshiming/netflow/tracker"
 )
 
 // Config describes the handler of [Config.Handler]. Its zero value relays the
@@ -232,7 +231,7 @@ func (c Config) Track(ctx context.Context, dial netflow.DialFunc, listen netflow
 		}()
 		return dial, listen
 	}
-	relayed := new(tracker.Tracker)
+	relayed := new(tracker)
 	go func() {
 		for change := range changes {
 			n, _ := relayed.CloseNetwork(change.Network)

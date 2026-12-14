@@ -1,10 +1,4 @@
-// Package tracker keeps the conns the handlers dial and listen for, so that
-// those of a network can be closed together.
-//
-// When the default interface of a network changes, as package defaultroute
-// tells, the conns made on the one before would hang until they idle out;
-// closing them has the clients connect again at once.
-package tracker
+package relay
 
 import (
 	"context"
@@ -19,26 +13,25 @@ import (
 	"github.com/wzshiming/netflow/internal/connwrap"
 )
 
-// A Tracker keeps the conns of the dial and listen functions it returns, each
-// until it is closed, so that those of a network can be closed together. Give
-// its functions to the handlers:
+// A tracker keeps the conns of the dial and listen functions it returns, each
+// until it is closed, so that those of a network can be closed together: when
+// the default interface of a network changes, as package defaultroute tells,
+// the conns made on the one before would hang until they idle out, and
+// closing them has the clients connect again at once.
 //
-//	var conns tracker.Tracker
-//	h := &tcp.Handler{DialContext: conns.DialContext(nil)}
-//
-// The zero value is a Tracker with no conns, ready to use. A Tracker must not
+// The zero value is a tracker with no conns, ready to use. A tracker must not
 // be copied after first use.
-type Tracker struct {
+type tracker struct {
 	mu    sync.Mutex
 	conns map[closer]bool // the value is whether the conn is IPv6
 }
 
 type closer interface{ Close() error }
 
-// DialContext returns a function that dials with dial and has the Tracker keep
+// DialContext returns a function that dials with dial and has the tracker keep
 // the conn it returns until that is closed. If dial is nil, the zero
 // [net.Dialer] dials.
-func (t *Tracker) DialContext(dial netflow.DialFunc) netflow.DialFunc {
+func (t *tracker) DialContext(dial netflow.DialFunc) netflow.DialFunc {
 	dial = connwrap.DialOrZero(dial)
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
@@ -52,9 +45,9 @@ func (t *Tracker) DialContext(dial netflow.DialFunc) netflow.DialFunc {
 }
 
 // ListenPacket returns a function that opens a packet socket with listen and
-// has the Tracker keep it until it is closed. If listen is nil, the zero
+// has the tracker keep it until it is closed. If listen is nil, the zero
 // [net.ListenConfig] listens.
-func (t *Tracker) ListenPacket(listen netflow.ListenPacketFunc) netflow.ListenPacketFunc {
+func (t *tracker) ListenPacket(listen netflow.ListenPacketFunc) netflow.ListenPacketFunc {
 	listen = connwrap.ListenPacketOrZero(listen)
 	return func(ctx context.Context, network, address string) (net.PacketConn, error) {
 		pc, err := listen(ctx, network, address)
@@ -67,7 +60,7 @@ func (t *Tracker) ListenPacket(listen netflow.ListenPacketFunc) netflow.ListenPa
 	}
 }
 
-func (t *Tracker) add(c closer, ipv6 bool) {
+func (t *tracker) add(c closer, ipv6 bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.conns == nil {
@@ -76,7 +69,7 @@ func (t *Tracker) add(c closer, ipv6 bool) {
 	t.conns[c] = ipv6
 }
 
-func (t *Tracker) remove(c closer) {
+func (t *tracker) remove(c closer) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.conns, c)
@@ -90,7 +83,7 @@ func (t *Tracker) remove(c closer) {
 // The network is what a Change of package defaultroute tells, so that the conns
 // made over a default route that changed are closed with
 // t.CloseNetwork(change.Network).
-func (t *Tracker) CloseNetwork(network string) (int, error) {
+func (t *tracker) CloseNetwork(network string) (int, error) {
 	var ipv6 bool
 	switch network {
 	case "ip4":
@@ -125,7 +118,7 @@ func isIPv6(addr net.Addr) bool {
 // trackedConn is a tracked conn, which passes all but its Close on to the conn it wraps.
 type trackedConn struct {
 	connwrap.Conn
-	t *Tracker
+	t *tracker
 }
 
 func (c *trackedConn) Close() error {
@@ -138,7 +131,7 @@ func (c *trackedConn) Close() error {
 // can wait for its next datagram without holding a buffer.
 type trackedPacketConn struct {
 	net.PacketConn
-	t *Tracker
+	t *tracker
 }
 
 func (c *trackedPacketConn) Close() error {

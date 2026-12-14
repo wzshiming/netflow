@@ -77,8 +77,8 @@
 // another handler to serve, and that of handler/quic, a module of its own that
 // keeps quic-go out of this one, serves the QUIC connections of UDP sessions.
 //
-// Package flowlog logs flows, package tracker keeps the conns dialled for
-// them, and package flowtest provides doubles of flows to test a handler with.
+// Package flowlog logs flows, and package flowtest provides doubles of flows
+// to test a handler with.
 // Package capture provides what a capture builds the flows it takes with.
 // Package relay assembles the handler a capture serves its flows with.
 //

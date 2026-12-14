@@ -25,7 +25,7 @@
 //	RelayConn() net.Conn
 //
 // that returns the conn it wraps, and is then copied the same way. The conns of
-// package flowlog and of package tracker have it.
+// package flowlog and of package relay have it.
 package tcp
 
 import (
