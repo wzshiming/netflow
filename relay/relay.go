@@ -12,6 +12,9 @@
 //	cfg := relay.Config{ReadyPort: 80, ReadyAddrs: addrs, ResetOnChange: true}
 //	dial, listen := cfg.Track(ctx, dialer.DialContext, listenConfig.ListenPacket)
 //	serve(ctx, cfg.Handler(dial, listen))
+//
+// Package github.com/wzshiming/netflow/flags fills a Config in from
+// command-line flags.
 package relay
 
 import (
@@ -48,6 +51,11 @@ type Config struct {
 	// MaxStale, FailTimeout and CacheSize of the dns.Handler.
 	DNSIdle, DNSStale, DNSFailedFor time.Duration
 	DNSCacheSize                    int
+	// DNSFilterA and DNSFilterAAAA answer the DNS queries without IPv4,
+	// and IPv6, addresses, as dns.FilterA and dns.FilterAAAA do, so that
+	// clients connect over the other family alone: for a network or proxy
+	// out that lacks one. They wrap DNSMiddleware.
+	DNSFilterA, DNSFilterAAAA bool
 	// DNSMiddleware is the Middleware of the dns.Handler, which wraps how
 	// it answers each DNS query, the first outermost: it may answer a query
 	// itself, as dns.FilterAAAA does, change it, as to ask other servers,
@@ -129,7 +137,15 @@ func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) 
 	}
 	m.Handle("tcp", "", &tcp.Handler{DialContext: dial, HalfCloseTimeout: c.TCPHalfCloseIdle})
 	m.Handle("udp", "", &udp.Handler{ListenPacket: listen, IdleTimeout: c.UDPIdle})
-	mirror := &dns.Handler{DialContext: dial, Upstreams: c.DNS, FailTimeout: c.DNSFailedFor, IdleTimeout: c.DNSIdle, CacheSize: c.DNSCacheSize, MaxStale: c.DNSStale, Middleware: slices.Clone(c.DNSMiddleware)}
+	var middleware []dns.Middleware
+	if c.DNSFilterA {
+		middleware = append(middleware, dns.FilterA(nil))
+	}
+	if c.DNSFilterAAAA {
+		middleware = append(middleware, dns.FilterAAAA(nil))
+	}
+	middleware = append(middleware, c.DNSMiddleware...)
+	mirror := &dns.Handler{DialContext: dial, Upstreams: c.DNS, FailTimeout: c.DNSFailedFor, IdleTimeout: c.DNSIdle, CacheSize: c.DNSCacheSize, MaxStale: c.DNSStale, Middleware: middleware}
 	m.Handle("udp", ":53", mirror)
 	m.Handle("tcp", ":53", mirror)
 	if c.ReadyPort != 0 && len(ready) > 0 {

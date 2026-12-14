@@ -434,3 +434,28 @@ func TestHandlerAnswersDNSThroughItsMiddleware(t *testing.T) {
 		t.Errorf("reply ID %#x rcode %v (%v), want 0x1234 NXDOMAIN", h.ID, h.RCode, err)
 	}
 }
+
+func TestHandlerWithDNSFilterAAAAAnswersAAAAWithoutAddresses(t *testing.T) {
+	testCaptureLog(t)
+	to := netip.MustParseAddrPort("192.0.2.53:53")
+	session := flowtest.NewSession(testClient, to)
+	query := []byte("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x1c\x00\x01")
+	session.Send(query, to)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// The dial fails, so a reply comes from the filter alone.
+	go Config{DNSFilterAAAA: true}.Handler(refusedDial, refusedListen).ServeFlow(ctx, flowtest.NewFlow("udp", to, testClient, session))
+	reply, _, ok := session.NextReply(5 * time.Second)
+	if !ok {
+		t.Fatal("got no reply 5s after the AAAA query, want the empty answer of the filter")
+	}
+	var p dnsmessage.Parser
+	h, err := p.Start(reply)
+	if err != nil || h.ID != 0x1234 || h.RCode != dnsmessage.RCodeSuccess {
+		t.Fatalf("reply ID %#x rcode %v (%v), want 0x1234 success", h.ID, h.RCode, err)
+	}
+	p.SkipAllQuestions()
+	if answers, err := p.AllAnswers(); err != nil || len(answers) != 0 {
+		t.Errorf("answers %v (%v), want none", answers, err)
+	}
+}
