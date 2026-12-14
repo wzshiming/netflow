@@ -3,7 +3,7 @@ package rule
 import (
 	"net/netip"
 
-	"github.com/wzshiming/netflow/internal/addrport"
+	"github.com/wzshiming/netflow/netset"
 )
 
 // ReservedPrefixes returns the networks of the set Reserved: the blocks of addresses reserved by the IANA, which are not routable on the Internet,
@@ -47,5 +47,5 @@ func mustParsePrefixes(s ...string) []netip.Prefix {
 	return ps
 }
 
-// unmap returns p with the IPv4 addresses mapped into IPv6 taken for IPv4, as [addrport.UnmapPrefix] does.
-func unmap(p netip.Prefix) (netip.Prefix, bool) { return addrport.UnmapPrefix(p) }
+// unmap returns p with the IPv4 addresses mapped into IPv6 taken for IPv4, as [netset.UnmapPrefix] does.
+func unmap(p netip.Prefix) (netip.Prefix, bool) { return netset.UnmapPrefix(p) }

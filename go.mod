@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/wzshiming/cmux v0.6.0
 	github.com/wzshiming/netflow/defaultroute v0.0.0-20261214072410-e0712c84e015
-	github.com/wzshiming/netflow/netset v0.0.0-20261214072410-e0712c84e015
+	github.com/wzshiming/netflow/netset v0.0.0-20261214073550-19e61a677941
 	github.com/wzshiming/sni v0.0.10
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
