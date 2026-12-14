@@ -2,6 +2,7 @@
 package idle
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,18 @@ func After(d time.Duration, onIdle func()) (touch func(), stop func() bool) {
 	w.timer = time.AfterFunc(d, w.check)
 	w.mu.Unlock()
 	return w.touch, w.stop
+}
+
+// Bind calls end once ctx ends or d passes without a touch, as After does; stop
+// ends both watches. It is the lifetime of a session, which a relay touches at
+// each datagram.
+func Bind(ctx context.Context, d time.Duration, end func()) (touch func(), stop func()) {
+	stopCtx := context.AfterFunc(ctx, end)
+	touch, stopIdle := After(d, end)
+	return touch, func() {
+		stopIdle()
+		stopCtx()
+	}
 }
 
 type watch struct {

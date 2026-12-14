@@ -592,12 +592,7 @@ func networkString(p netip.Prefix) string {
 }
 
 // portString returns p in the form Parse reads: a port, or a range of ports joined by "..".
-func portString(p PortRange) string {
-	if p.First == p.Last {
-		return strconv.Itoa(int(p.First))
-	}
-	return strconv.Itoa(int(p.First)) + ".." + strconv.Itoa(int(p.Last))
-}
+func portString(p PortRange) string { return p.String() }
 
 // endsString returns the destinations or the sources of a rule in the form Parse reads: the networks, the ports, or every network with every port.
 func endsString(networks []string, ports []PortRange) string {
@@ -838,7 +833,7 @@ type ends struct{ networks, ports []string }
 func splitEnds(text, side, arrow string) (ends, error) {
 	var networks, ports, order []string
 	withPort := map[string][]string{}
-	for _, item := range strings.Split(text, ",") {
+	for item := range strings.SplitSeq(text, ",") {
 		item = strings.TrimSpace(item)
 		network, port, hasPort, err := cutPort(item)
 		switch {
@@ -939,7 +934,7 @@ func parsePorts(ports []string, kind string) ([]PortRange, error) {
 // ParsePorts reads ports and ranges of ports separated by ",", a range written with ".." between its first and its last port, such as "80,443,8000..8999", in their simplest form: the ports from 1 to 65535, "80,81" as "80..81".
 func ParsePorts(s string) ([]PortRange, error) {
 	var ranges []PortRange
-	for _, item := range strings.Split(s, ",") {
+	for item := range strings.SplitSeq(s, ",") {
 		item = strings.TrimSpace(item)
 		first, last, isRange := strings.Cut(item, "..")
 		if !isRange {

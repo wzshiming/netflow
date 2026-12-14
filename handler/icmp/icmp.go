@@ -184,10 +184,8 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 		conn.Close()
 		sock.Close()
 	})
-	stop := context.AfterFunc(ctx, end)
+	touch, stop := idle.Bind(ctx, positive.Or(h.IdleTimeout, defaultIdle), end)
 	defer stop()
-	touch, stopIdle := idle.After(positive.Or(h.IdleTimeout, defaultIdle), end)
-	defer stopIdle()
 	ident := h.nextIdent()
 
 	var replies sync.WaitGroup
@@ -209,8 +207,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 			n, from, err := sock.ReadFrom(message[:])
 			if err != nil {
 				// The kernel reports an error it queued, once, as the error of a read.
-				var errno syscall.Errno
-				if sock.errQueue != nil && errors.As(err, &errno) && sock.errQueue(sendError) == nil {
+				if _, isErrno := errors.AsType[syscall.Errno](err); sock.errQueue != nil && isErrno && sock.errQueue(sendError) == nil {
 					continue
 				}
 				return

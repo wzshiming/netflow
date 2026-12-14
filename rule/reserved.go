@@ -1,6 +1,10 @@
 package rule
 
-import "net/netip"
+import (
+	"net/netip"
+
+	"github.com/wzshiming/netflow/internal/addrport"
+)
 
 // ReservedPrefixes returns the networks of the set Reserved: the blocks of addresses reserved by the IANA, which are not routable on the Internet,
 // the private and shared networks, loopback, link-local, documentation, benchmarking, multicast and the rest of https://en.wikipedia.org/wiki/Reserved_IP_addresses, IPv4 first.
@@ -43,13 +47,5 @@ func mustParsePrefixes(s ...string) []netip.Prefix {
 	return ps
 }
 
-// unmap returns p with the IPv4 addresses mapped into IPv6 taken for IPv4: an IPv4-mapped network such as ::ffff:192.0.2.0/120 is the IPv4 network 192.0.2.0/24, any other network is itself. It reports false for a network of IPv4-mapped addresses that holds more than them, which is no IPv4 network.
-func unmap(p netip.Prefix) (netip.Prefix, bool) {
-	if !p.Addr().Is4In6() {
-		return p, true
-	}
-	if p.Bits() < 96 {
-		return netip.Prefix{}, false
-	}
-	return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96), true
-}
+// unmap returns p with the IPv4 addresses mapped into IPv6 taken for IPv4, as [addrport.UnmapPrefix] does.
+func unmap(p netip.Prefix) (netip.Prefix, bool) { return addrport.UnmapPrefix(p) }

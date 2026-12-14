@@ -35,24 +35,30 @@ type key struct {
 	rd, cd, edns, do bool
 }
 
-// queryKey returns the ID and the key of datagram if it is a DNS query, as queryID tells, whose additional records have headers that parse.
+// queryKey returns the ID and the key of datagram if it is a DNS query: a
+// message that parses to its end, the headers of its additional records
+// included, with QR=0, opcode QUERY and exactly one question.
 func queryKey(datagram []byte) (uint16, key, bool) {
-	id, ok := queryID(datagram)
-	if !ok {
+	var p dnsmessage.Parser
+	h, err := p.Start(datagram)
+	if err != nil || h.Response || h.OpCode != 0 {
 		return 0, key{}, false
 	}
-	// queryID saw all of this parse; only the headers of the additional records, which it skipped unread, can still fail.
-	var p dnsmessage.Parser
-	h, _ := p.Start(datagram)
-	q, _ := p.Question()
-	p.SkipAllQuestions()
-	p.SkipAllAnswers()
-	p.SkipAllAuthorities()
+	q, err := p.Question()
+	if err != nil {
+		return 0, key{}, false
+	}
+	if _, err := p.Question(); err != dnsmessage.ErrSectionDone {
+		return 0, key{}, false
+	}
+	if p.SkipAllAnswers() != nil || p.SkipAllAuthorities() != nil {
+		return 0, key{}, false
+	}
 	k := key{question: asked(q), rd: h.RecursionDesired, cd: h.CheckingDisabled}
 	for {
 		r, err := p.AdditionalHeader()
 		if err == dnsmessage.ErrSectionDone {
-			return id, k, true
+			return h.ID, k, true
 		}
 		if err != nil || p.SkipAdditional() != nil {
 			return 0, key{}, false

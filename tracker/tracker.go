@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/addrport"
 	"github.com/wzshiming/netflow/internal/connwrap"
 )
 
@@ -111,26 +112,12 @@ func (t *Tracker) CloseNetwork(network string) (int, error) {
 }
 
 // isIPv6 reports whether addr is an IPv6 one other than an IPv4-mapped one.
-// The addresses of the standard library are read as they are, without the String of each conn.
 func isIPv6(addr net.Addr) bool {
-	var ip netip.Addr
-	switch a := addr.(type) {
-	case nil:
-		return false
-	case *net.TCPAddr:
-		ip = a.AddrPort().Addr()
-	case *net.UDPAddr:
-		ip = a.AddrPort().Addr()
-	case *net.IPAddr:
-		ip, _ = netip.AddrFromSlice(a.IP)
-	default:
-		ap, err := netip.ParseAddrPort(addr.String())
-		if err != nil {
-			return false
-		}
-		ip = ap.Addr()
+	if a, ok := addr.(*net.IPAddr); ok {
+		ip, _ := netip.AddrFromSlice(a.IP)
+		return ip.Unmap().Is6()
 	}
-	return ip.Unmap().Is6()
+	return addrport.Of(addr).Addr().Is6()
 }
 
 // trackedConn is a tracked conn, which passes all but its Close on to the conn it wraps.

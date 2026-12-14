@@ -42,8 +42,8 @@ func IsReset(err error) bool { return isAny(err, resetErrnos) }
 // [net.Error] whose Timeout is true, as a deadline that passed and
 // [syscall.ETIMEDOUT] are.
 func isTimeout(err error) bool {
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout()
+	ne, ok := errors.AsType[net.Error](err)
+	return ok && ne.Timeout()
 }
 
 // isAny reports whether err is any of targets.

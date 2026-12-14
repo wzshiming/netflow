@@ -119,7 +119,7 @@ func TestQueryKeyRefusesOtherDatagrams(t *testing.T) {
 		{"two questions", patch(testQuery, 5, 2) + testQuery[12:]},
 		{"a question cut short", testQuery[:len(testQuery)-3]},
 		{"a record counted but missing", patch(testQuery, 11, 1)},
-		// queryID skips this OPT record whole and so never reads its name, a label that holds a dot.
+		// Skipping this OPT record whole would never read its name, a label that holds a dot.
 		{"an additional record whose name does not parse", patch(testQuery, 11, 1) + "\x01.\x00\x00\x29\x04\xd0\x00\x00\x00\x00\x00\x00"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

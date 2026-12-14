@@ -60,7 +60,7 @@ func ExamplePrefixes_Contains() {
 }
 
 func ExamplePorts() {
-	web, err := netset.ParsePorts("80,443,8000-8999")
+	web, err := netset.ParsePorts("80,443,8000..8999")
 	if err != nil {
 		panic(err)
 	}
@@ -70,6 +70,6 @@ func ExamplePorts() {
 
 	// Output:
 	// true true false
-	// 0-79,81-442,444-7999,9000-65535
+	// 0..79,81..442,444..7999,9000..65535
 	// 80,443
 }

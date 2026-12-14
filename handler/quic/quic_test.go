@@ -595,3 +595,25 @@ func askUntil(t *testing.T, conn *quic.Conn, line, want string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// TestExitAtOnce has the two members of a server exit at once, many times: one of them must shut the server down, else it runs on with no member.
+func TestExitAtOnce(t *testing.T) {
+	h := &Handler{}
+	other := netip.MustParseAddrPort("10.0.0.3:40000")
+	for range 1000 {
+		a := &member{s: &session{client: testClient}}
+		b := &member{s: &session{client: other}}
+		a.tg = h.enter(testTarget, a)
+		b.tg = h.enter(testTarget, b)
+		var wg sync.WaitGroup
+		wg.Go(func() { h.exit(a) })
+		wg.Go(func() { h.exit(b) })
+		wg.Wait()
+		h.mu.Lock()
+		left := len(h.targets)
+		h.mu.Unlock()
+		if left != 0 || a.tg.ctx.Err() == nil {
+			t.Fatalf("after both members exited: %d targets left, server ctx error %v", left, a.tg.ctx.Err())
+		}
+	}
+}

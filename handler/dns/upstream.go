@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow/internal/connwrap"
-	"golang.org/x/net/dns/dnsmessage"
 )
 
 // errDown fails the messages a failed upstream conn left unanswered.
@@ -200,23 +199,4 @@ func (l *link) roundTrip(ctx context.Context, message []byte, idle time.Duration
 	delete(l.pending, id)
 	l.mu.Unlock()
 	return nil, err
-}
-
-// queryID returns the ID of datagram if it is a DNS query: a message that parses to its end with QR=0, opcode QUERY and exactly one question.
-func queryID(datagram []byte) (uint16, bool) {
-	var p dnsmessage.Parser
-	h, err := p.Start(datagram)
-	if err != nil || h.Response || h.OpCode != 0 {
-		return 0, false
-	}
-	if _, err := p.Question(); err != nil {
-		return 0, false
-	}
-	if _, err := p.Question(); err != dnsmessage.ErrSectionDone {
-		return 0, false
-	}
-	if p.SkipAllAnswers() != nil || p.SkipAllAuthorities() != nil || p.SkipAllAdditionals() != nil {
-		return 0, false
-	}
-	return h.ID, true
 }
