@@ -110,8 +110,9 @@ type Handler struct {
 	// server name of its connection: see Migration above.
 	IDs *quicid.Table
 
-	// mu guards targets, and the clients of each.
-	mu      sync.RWMutex
+	// mu guards targets, and the changes to the members of each: it is
+	// taken before the membersMu of a target.
+	mu      sync.Mutex
 	targets map[netip.AddrPort]*target
 }
 
@@ -181,7 +182,7 @@ type member struct {
 	// touchIdle restarts the time the session may send to the target without a datagram, and stopIdle ends it.
 	touchIdle func()
 	stopIdle  func() bool
-	// exiting tells that the member is leaving its server; h.mu guards it.
+	// exiting tells that the member is leaving its server; the membersMu of its server guards it.
 	exiting bool
 }
 
@@ -288,14 +289,18 @@ func (h *Handler) enter(addr netip.AddrPort, m *member) *target {
 		h.targets[addr] = tg
 	}
 	// The latest session of a client is the one its connections are answered through.
+	tg.membersMu.Lock()
 	tg.members[m.s.client] = m
+	tg.membersMu.Unlock()
 	return tg
 }
 
 // exit removes m from the members of its server, and shuts the server down first if m is its last: the server tells the clients its connections are closed through the session of m.
 func (h *Handler) exit(m *member) {
 	tg := m.tg
+	// h.mu is held until the server leaves targets, so that no session enters it once m is found its last.
 	h.mu.Lock()
+	tg.membersMu.Lock()
 	// m is the last if every other member is leaving too: two that leave at once each see the other, and only the second to get here shuts the server down.
 	last := false
 	if tg.members[m.s.client] == m {
@@ -308,6 +313,7 @@ func (h *Handler) exit(m *member) {
 			}
 		}
 	}
+	tg.membersMu.Unlock()
 	if last && h.targets[tg.addr] == tg {
 		// A session that sends to the target from now on starts another server.
 		delete(h.targets, tg.addr)
@@ -316,11 +322,11 @@ func (h *Handler) exit(m *member) {
 	if last {
 		tg.shutdown()
 	}
-	h.mu.Lock()
+	tg.membersMu.Lock()
 	if tg.members[m.s.client] == m {
 		delete(tg.members, m.s.client)
 	}
-	h.mu.Unlock()
+	tg.membersMu.Unlock()
 }
 
 // member returns the member of tg whose session its client addr sends through, nil if none.
@@ -329,8 +335,8 @@ func (h *Handler) member(tg *target, addr net.Addr) *member {
 	if !ok {
 		return nil
 	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
+	tg.membersMu.RLock()
+	defer tg.membersMu.RUnlock()
 	return tg.members[addrport.Unmap(udpAddr.AddrPort())]
 }
 
@@ -439,8 +445,11 @@ type target struct {
 	// workers are the goroutines of mux, of the accepts, and the calls of ServeConn.
 	workers sync.WaitGroup
 
-	// members are the sessions that send to the target, by their client; h.mu guards them.
-	members map[netip.AddrPort]*member
+	// members are the sessions that send to the target, by their client;
+	// membersMu guards them, and the h.mu of the Handler their changes, so
+	// that the write of each datagram takes a lock of the target alone.
+	membersMu sync.RWMutex
+	members   map[netip.AddrPort]*member
 
 	mu sync.Mutex
 	// hosts are the servers of each server name, behind the routes of mux.

@@ -609,9 +609,9 @@ func TestExitAtOnce(t *testing.T) {
 		wg.Go(func() { h.exit(a) })
 		wg.Go(func() { h.exit(b) })
 		wg.Wait()
-		h.mu.RLock()
+		h.mu.Lock()
 		left := len(h.targets)
-		h.mu.RUnlock()
+		h.mu.Unlock()
 		if left != 0 || a.tg.ctx.Err() == nil {
 			t.Fatalf("after both members exited: %d targets left, server ctx error %v", left, a.tg.ctx.Err())
 		}
