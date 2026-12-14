@@ -23,11 +23,11 @@ type PacketListener interface {
 // the DialContext method of a [Dialer], as a Dialer. If f is a function with the
 // appropriate signature, DialFunc(f) is a Dialer that calls f.
 //
-// A function that takes a DialFunc and returns one that dials with it, as those
-// of package flowlog and of package tracker do, adds to every dial of the
-// handler it is given to, and such functions compose:
+// A function that takes a DialFunc and returns one that dials with it, as the
+// DialContext of package flowlog does, adds to every dial of the handler it is
+// given to, and such functions compose, each wrapping the dial of the next:
 //
-//	dial := conns.DialContext(flowlog.DialContext(d.DialContext, nil))
+//	dial := flowlog.DialContext(d.DialContext, nil)
 type DialFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
 // DialContext calls f(ctx, network, address).
