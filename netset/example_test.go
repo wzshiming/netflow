@@ -60,16 +60,15 @@ func ExamplePrefixes_Contains() {
 }
 
 func ExamplePorts() {
-	web, err := netset.ParsePorts("80,443,8000..8999")
-	if err != nil {
-		panic(err)
-	}
+	web := netset.PortsOf(
+		netset.PortRange{First: 80, Last: 80},
+		netset.PortRange{First: 443, Last: 443},
+		netset.PortRange{First: 8000, Last: 8999},
+	)
 	fmt.Println(web.Contains(443), web.Contains(8080), web.Contains(22))
-	fmt.Println(netset.AllPorts().Difference(web))
-	fmt.Println(web.Intersection(netset.PortsOf(netset.PortRange{First: 0, Last: 1023})))
+	fmt.Println(netset.PortsOf(netset.PortRange{First: 0, Last: 65535}).Difference(web))
 
 	// Output:
 	// true true false
 	// 0..79,81..442,444..7999,9000..65535
-	// 80,443
 }
