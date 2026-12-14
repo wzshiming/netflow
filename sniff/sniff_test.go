@@ -353,3 +353,37 @@ func TestReplayWaitsForTheSessionOnceItsDatagramsAreRead(t *testing.T) {
 		t.Fatalf("WaitRead of a session that cannot wait = %v, want errors.ErrUnsupported", err)
 	}
 }
+
+func TestHandlerPassesAFlowSniffedAlreadyOn(t *testing.T) {
+	const timeout = 200 * time.Millisecond
+	got := make(chan Protocol, 1)
+	inner := &Handler{Timeout: timeout, Handler: netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
+		got <- ProtocolOf(ctx)
+		conn, err := netflow.Accept(f)
+		if err != nil {
+			t.Errorf("Accept of the sniffed flow: %v", err)
+			return
+		}
+		io.WriteString(conn, "220 smtp.example ESMTP\r\n")
+		conn.Close()
+	})}
+	// Another Handler sniffs the flow first, as one for the rules does
+	// before that of the relay.
+	outer := &Handler{Timeout: timeout, Handler: inner}
+	conn, client := net.Pipe()
+	client.SetDeadline(time.Now().Add(testWait))
+	defer client.Close()
+	start := time.Now()
+	go outer.ServeFlow(t.Context(), flowtest.NewFlow("tcp", testTarget, testClient, conn))
+	line, err := bufio.NewReader(client).ReadString('\n')
+	elapsed := time.Since(start)
+	if err != nil || line != "220 smtp.example ESMTP\r\n" {
+		t.Fatalf("banner %q, %v", line, err)
+	}
+	if p := <-got; p != Unknown {
+		t.Errorf("protocol %q, want %q", p, Unknown)
+	}
+	if elapsed >= 2*timeout {
+		t.Errorf("served after %v, want the timeout of %v waited once", elapsed, timeout)
+	}
+}
