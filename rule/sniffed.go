@@ -77,8 +77,9 @@ func (r Rule) Sniffs() bool {
 	return r.Protocol != AnyProtocol || len(r.Domains) != 0
 }
 
-// Kernel returns the rules the backends install for rules, which match by addresses and ports alone, for the capture to match the rules that sniff in its turn, see Rule.Sniffs: it captures all the traffic the rules capture or reject, and some they let through, which the capture lets through itself.
-// A rule that sniffs and captures or rejects is installed without its Protocol, and without its destinations when it has Domains, which may be at every address; one that sniffs and lets the traffic through is left out, the traffic it matches is captured by the rules after it, if they do, and let through by the capture.
+// Kernel returns the rules the backends install for rules, which match by addresses and ports alone, for the capture to match the rules that sniff in its turn, see Rule.Sniffs. Their Action is what the system does: Capture redirects the traffic to the capture, Reject refuses it, Pass lets it through.
+// A rule that sniffs nothing is installed as it is: the system rejects the traffic of a reject rule itself, which never reaches the capture. The capture takes all the traffic the rules capture, and that of the rules that sniff, some of which they let through or reject, which the capture lets through or rejects itself.
+// A rule that sniffs and captures or rejects is installed as a capture rule without its Protocol, and without its destinations when it has Domains, which may be at every address; one that sniffs and lets the traffic through is left out, the traffic it matches is captured by the rules after it, if they do, and let through by the capture.
 func Kernel(rules []Rule) []Rule {
 	kept := make([]Rule, 0, len(rules))
 	for _, r := range rules {
@@ -86,7 +87,7 @@ func Kernel(rules []Rule) []Rule {
 			if r.Action == Pass {
 				continue
 			}
-			r.Protocol = AnyProtocol
+			r.Action, r.Protocol = Capture, AnyProtocol
 			if len(r.Domains) != 0 {
 				r.Destinations, r.Sets, r.Local, r.Domains = nil, nil, false, nil
 			}
