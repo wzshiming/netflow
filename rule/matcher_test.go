@@ -229,15 +229,12 @@ func TestMatchesAllocates(t *testing.T) {
 	}
 }
 
-func BenchmarkFirst(b *testing.B) {
-	rules, err := Resolve(Defaults(), nil)
-	if err != nil {
-		b.Fatal(err)
-	}
+func BenchmarkDecide(b *testing.B) {
+	rules := Defaults()
 	tr := Traffic{Network: TCP, Dst: netip.MustParseAddrPort("93.184.216.34:443")}
 	b.ReportAllocs()
 	for b.Loop() {
-		First(rules, tr)
+		Decide(rules, nil, tr)
 	}
 }
 

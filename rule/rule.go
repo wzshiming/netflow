@@ -287,16 +287,6 @@ func (r Rule) Single() uint16 {
 	return port
 }
 
-// First returns the first of the rules that matches t, and whether one does.
-func First(rules []Rule, t Traffic) (Rule, bool) {
-	for _, r := range rules {
-		if r.Matches(t) {
-			return r, true
-		}
-	}
-	return Rule{}, false
-}
-
 // Decide returns what the rules do with t, the sets they name those of sets: the Action of the first rule that matches it, Pass when none does. A set sets does not have matches nothing.
 func Decide(rules []Rule, sets Sets, t Traffic) Action {
 	for _, r := range rules {

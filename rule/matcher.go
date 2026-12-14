@@ -4,7 +4,7 @@ import (
 	"github.com/wzshiming/netflow/netset"
 )
 
-// Matcher matches traffic against a list of rules the way First does, for rules that are matched over and over, against every flow of a capture: the ports, the destinations and the sources of each rule are merged once, by NewMatcher, and a match looks them up without allocating.
+// Matcher matches traffic against a list of rules the way Decide does, for rules that are matched over and over, against every flow of a capture: the ports, the destinations and the sources of each rule are merged once, by NewMatcher, and a match looks them up without allocating.
 // A Matcher is only read once it is made, it may be used by many goroutines at once.
 type Matcher struct {
 	rules []Rule
@@ -54,7 +54,7 @@ func (m *Matcher) Local() bool {
 	return m.local
 }
 
-// First returns the first rule of m that matches t, and whether one does, see First.
+// First returns the first rule of m that matches t, and whether one does: the rule whose Action Decide returns.
 func (m *Matcher) First(t Traffic) (Rule, bool) {
 	for i := range m.rules {
 		if m.match(i, t) == matched {
