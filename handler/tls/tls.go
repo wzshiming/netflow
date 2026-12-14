@@ -8,8 +8,8 @@
 //
 //	mux.Handle("tcp", ":853", &tls.Handler{Config: config, Handler: &tcp.Handler{DialContext: dial}})
 //
-// The Handler of package handler/https serves the flows as HTTPS, with a
-// handler of net/http.
+// The Handler of package handler/http, with a TLSConfig, serves the flows as
+// HTTPS, with a handler of net/http.
 package tls
 
 import (

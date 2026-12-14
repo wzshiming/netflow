@@ -11,7 +11,7 @@
 // follows a client that changes its address, as QUIC lets it: see [Handler].
 // This package serves no HTTP/3 itself: a [netflow.RejectHandler] for the UDP
 // sessions has a client fall back from it to the HTTPS of package
-// handler/https.
+// handler/http.
 package quic
 
 import (
