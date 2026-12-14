@@ -592,12 +592,7 @@ func networkString(p netip.Prefix) string {
 }
 
 // portString returns p in the form Parse reads: a port, or a range of ports joined by "..".
-func portString(p PortRange) string {
-	if p.First == p.Last {
-		return strconv.Itoa(int(p.First))
-	}
-	return strconv.Itoa(int(p.First)) + ".." + strconv.Itoa(int(p.Last))
-}
+func portString(p PortRange) string { return p.String() }
 
 // endsString returns the destinations or the sources of a rule in the form Parse reads: the networks, the ports, or every network with every port.
 func endsString(networks []string, ports []PortRange) string {

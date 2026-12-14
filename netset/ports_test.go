@@ -102,9 +102,9 @@ func TestParsePorts(t *testing.T) {
 		{"", ""},
 		{" ", ""},
 		{"80", "80"},
-		{"443, 80 ,81-90", "80-90,443"},
-		{"0-65535,22", "0-65535"},
-		{"10 - 20", "10-20"},
+		{"443, 80 ,81..90", "80..90,443"},
+		{"0..65535,22", "0..65535"},
+		{"10 .. 20", "10..20"},
 	} {
 		got, err := ParsePorts(tc.in)
 		if err != nil || got.String() != tc.want {
@@ -114,7 +114,7 @@ func TestParsePorts(t *testing.T) {
 			t.Errorf("ParsePorts(%q) = %v, %v, want %v", got.String(), again, err, got)
 		}
 	}
-	for _, in := range []string{"x", "65536", "-1", "80,", "20-10", "1-2-3", "80-"} {
+	for _, in := range []string{"x", "65536", "-1", "80,", "20..10", "1..2..3", "80..", "8000-8999"} {
 		if got, err := ParsePorts(in); err == nil {
 			t.Errorf("ParsePorts(%q) = %v, want an error", in, got)
 		}
