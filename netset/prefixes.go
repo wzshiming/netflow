@@ -1,7 +1,7 @@
 // Package netset implements sets of IP addresses and of ports: building them
 // in their simplest form, taking their union, intersection and difference,
-// and matching an address or a port against them. It depends on the standard
-// library alone.
+// and matching an address or a port against them. It is a module of its own,
+// which depends on the standard library alone.
 //
 // It names no blocks to leave alone: which ones a capture has to list follows
 // from how it captures, so each capture keeps its own.
