@@ -4,10 +4,9 @@ import (
 	"errors"
 	"net"
 	"syscall"
-)
 
-// maxWrappers bounds how many wrappers Waiter looks through, as connwrap.MaxWrappers does.
-const maxWrappers = 16
+	"github.com/wzshiming/netflow/internal/connwrap"
+)
 
 // Waiter returns a func that waits until a read of c would not block, so that
 // a reader takes a buffer only once a datagram is there; nil if it cannot tell.
@@ -22,7 +21,7 @@ const maxWrappers = 16
 // error the read then returns, or none, and it returns [errors.ErrUnsupported]
 // where it cannot wait at all.
 func Waiter(c any) (wait func() error) {
-	for range maxWrappers {
+	for range connwrap.MaxWrappers {
 		switch conn := c.(type) {
 		case interface{ WaitRead() error }:
 			return conn.WaitRead

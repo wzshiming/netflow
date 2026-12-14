@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+// Passed is a deadline that has passed, which interrupts a read under way when
+// it is set.
+var Passed = time.Unix(1, 0)
+
 // Deadline closes the channel of Wait once the time last set passes; setting
 // it again reopens the channel. A waiter holding the channel sees every later
 // time set before it passed. The zero value has no deadline and is ready to
