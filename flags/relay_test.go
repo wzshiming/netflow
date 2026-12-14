@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wzshiming/netflow/cmd/flags"
+	"github.com/wzshiming/netflow/flags"
 	"github.com/wzshiming/netflow/relay"
 )
 
