@@ -342,16 +342,8 @@ type logPacketConn struct {
 
 // targetOf returns the target that addr, which the ReadFrom of a session returned, names; ok is false if it names none.
 func targetOf(addr net.Addr) (target netip.AddrPort, ok bool) {
-	switch addr := addr.(type) {
-	case nil:
-		return netip.AddrPort{}, false
-	case *net.UDPAddr:
-		// Without the String of addr, which every datagram would otherwise pay for.
-		target = addr.AddrPort()
-	default:
-		target, _ = netip.ParseAddrPort(addr.String())
-	}
-	return addrport.Unmap(target), target.IsValid()
+	target = addrport.Of(addr)
+	return target, target.IsValid()
 }
 
 func (c *logPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {

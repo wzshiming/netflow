@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/wzshiming/netflow/internal/addrport"
 )
 
 // ServeMux is a flow multiplexer. It dispatches each flow by its network and
@@ -169,13 +171,11 @@ func parseMuxHost(host string) (netip.Prefix, error) {
 			return netip.Prefix{}, err
 		}
 		// Checked before masking, which clears the ::ffff marker of a prefix shorter than /96.
-		if addr := prefix.Addr(); addr.Is4In6() {
-			if prefix.Bits() < 96 {
-				return netip.Prefix{}, fmt.Errorf("IPv4-mapped prefix %s shorter than /96", prefix)
-			}
-			prefix = netip.PrefixFrom(addr.Unmap(), prefix.Bits()-96)
+		unmapped, ok := addrport.UnmapPrefix(prefix)
+		if !ok {
+			return netip.Prefix{}, fmt.Errorf("IPv4-mapped prefix %s shorter than /96", prefix)
 		}
-		return prefix.Masked(), nil
+		return unmapped.Masked(), nil
 	}
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
