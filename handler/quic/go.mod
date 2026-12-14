@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/quic-go/quic-go v0.66.0
-	github.com/wzshiming/netflow v0.0.0-20261214065151-e1a861d8aece
+	github.com/wzshiming/netflow v0.0.0-20261214070059-2d880526dc43
 	github.com/wzshiming/sni v0.0.10
 	github.com/wzshiming/sni/quicsni/quicgo v0.0.0-20261212181917-48c944976077
 )
@@ -19,5 +19,7 @@ require (
 
 // The handler is built and tested with the netflow of the same tree, whose
 // internal packages it imports; those who require it get the netflow it
-// requires, or a later one.
+// requires, or a later one. That netflow must be one without handler/quic,
+// which would hold the package too, and must have the internal packages as
+// the handler uses them: raise it when they change.
 replace github.com/wzshiming/netflow => ../..
