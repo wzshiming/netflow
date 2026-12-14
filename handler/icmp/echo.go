@@ -6,6 +6,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/internal/datagram"
+	"github.com/wzshiming/netflow/internal/idle"
 	"github.com/wzshiming/netflow/internal/positive"
 )
 
@@ -39,21 +40,20 @@ func (h Echo) ServeFlow(ctx context.Context, f netflow.Flow) {
 		return
 	}
 	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	touch, stop := idle.Bind(ctx, positive.Or(h.IdleTimeout, defaultIdle), func() { conn.Close() })
 	defer stop()
 	reply := replyType(f.Target().Addr())
-	idle := positive.Or(h.IdleTimeout, defaultIdle)
 	lender := datagram.LendFor(conn)
 	defer lender.Close()
 	for {
 		// The message read last is answered: its buffer goes back before the wait for the next.
 		lender.Done()
-		conn.SetReadDeadline(time.Now().Add(idle))
 		message := lender.Get()
 		n, err := conn.Read(message[:])
 		if err != nil {
 			return
 		}
+		touch()
 		if n < headerSize {
 			continue
 		}
