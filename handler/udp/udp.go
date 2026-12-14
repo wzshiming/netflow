@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/addrport"
 	"github.com/wzshiming/netflow/internal/connwrap"
 	"github.com/wzshiming/netflow/internal/datagram"
 	"github.com/wzshiming/netflow/internal/evict"
@@ -156,11 +157,11 @@ func relayPackets(src, dst net.PacketConn, touch func()) {
 	defer lender.Close()
 	for {
 		buf := lender.Get()
-		n, addr, err := src.ReadFrom(buf[:])
+		n, addr, err := addrport.ReadFrom(src, buf[:])
 		if err != nil {
 			return
 		}
-		_, err = dst.WriteTo(buf[:n], addr)
+		_, err = addrport.WriteTo(dst, buf[:n], addr)
 		lender.Done()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
@@ -234,16 +235,15 @@ func (s *sessionRelay) relayQueries() {
 	defer lender.Close()
 	for {
 		buf := lender.Get()
-		n, addr, err := s.conn.ReadFrom(buf[:])
+		n, addr, err := addrport.ReadFrom(s.conn, buf[:])
 		if err != nil {
 			return
 		}
-		udpAddr, ok := addr.(*net.UDPAddr)
-		if !ok {
+		if !addr.IsValid() {
 			lender.Done()
 			continue
 		}
-		tg := s.target(udpAddr.AddrPort())
+		tg := s.target(addr)
 		if tg == nil {
 			return
 		}

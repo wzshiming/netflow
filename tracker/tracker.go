@@ -154,3 +154,15 @@ func (c *trackedPacketConn) SyscallConn() (syscall.RawConn, error) {
 	}
 	return nil, errors.ErrUnsupported
 }
+
+// ReadFromAddrPort reads a datagram from the conn c wraps, see
+// [addrport.ReadFrom].
+func (c *trackedPacketConn) ReadFromAddrPort(b []byte) (int, netip.AddrPort, error) {
+	return addrport.ReadFrom(c.PacketConn, b)
+}
+
+// WriteToAddrPort writes a datagram with the conn c wraps, see
+// [addrport.WriteTo].
+func (c *trackedPacketConn) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
+	return addrport.WriteTo(c.PacketConn, b, addr)
+}

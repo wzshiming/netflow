@@ -44,3 +44,49 @@ func UnmapPrefix(p netip.Prefix) (netip.Prefix, bool) {
 	}
 	return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96), true
 }
+
+// addrPortReader is a conn of package netflow that reads the address of a
+// datagram as an AddrPort, without the *net.UDPAddr of ReadFrom.
+//
+// The method is not ReadFromUDPAddrPort, which a conn embedding a *net.UDPConn
+// to change its ReadFrom has as well: that conn is read with its ReadFrom.
+type addrPortReader interface {
+	ReadFromAddrPort(b []byte) (int, netip.AddrPort, error)
+}
+
+// addrPortWriter is a conn of package netflow that writes a datagram to an
+// AddrPort, without the *net.UDPAddr of WriteTo, see addrPortReader.
+type addrPortWriter interface {
+	WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error)
+}
+
+// ReadFrom reads a datagram from pc with its ReadFromAddrPort, the method by
+// which the conns of package netflow read the address as an AddrPort; with
+// ReadFromUDPAddrPort if pc is a *net.UDPConn; else with its ReadFrom, whose
+// address it reads as [Of] does, but without unmapping that of a *net.UDPAddr.
+func ReadFrom(pc net.PacketConn, b []byte) (int, netip.AddrPort, error) {
+	switch pc := pc.(type) {
+	case addrPortReader:
+		return pc.ReadFromAddrPort(b)
+	case *net.UDPConn:
+		return pc.ReadFromUDPAddrPort(b)
+	}
+	n, addr, err := pc.ReadFrom(b)
+	if a, ok := addr.(*net.UDPAddr); ok {
+		return n, a.AddrPort(), err
+	}
+	return n, Of(addr), err
+}
+
+// WriteTo writes b to addr with the WriteToAddrPort of pc, see [ReadFrom];
+// with WriteToUDPAddrPort if pc is a *net.UDPConn; else with its WriteTo and
+// addr as a *net.UDPAddr.
+func WriteTo(pc net.PacketConn, b []byte, addr netip.AddrPort) (int, error) {
+	switch pc := pc.(type) {
+	case addrPortWriter:
+		return pc.WriteToAddrPort(b, addr)
+	case *net.UDPConn:
+		return pc.WriteToUDPAddrPort(b, addr)
+	}
+	return pc.WriteTo(b, net.UDPAddrFromAddrPort(addr))
+}

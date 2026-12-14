@@ -340,16 +340,30 @@ type logPacketConn struct {
 	seen map[netip.AddrPort]struct{}
 }
 
-// targetOf returns the target that addr, which the ReadFrom of a session returned, names; ok is false if it names none.
-func targetOf(addr net.Addr) (target netip.AddrPort, ok bool) {
-	target = addrport.Of(addr)
-	return target, target.IsValid()
-}
-
 func (c *logPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	n, addr, err := c.pc.ReadFrom(b)
 	c.written.Add(int64(n))
-	if target, ok := targetOf(addr); err == nil && ok {
+	if err == nil {
+		c.saw(addrport.Of(addr))
+	}
+	return n, addr, err
+}
+
+// ReadFromAddrPort is ReadFrom with the target as an AddrPort, read with
+// the ReadFromAddrPort of the session if it has one.
+func (c *logPacketConn) ReadFromAddrPort(b []byte) (int, netip.AddrPort, error) {
+	n, addr, err := addrport.ReadFrom(c.pc, b)
+	c.written.Add(int64(n))
+	if err == nil {
+		c.saw(addrport.Unmap(addr))
+	}
+	return n, addr, err
+}
+
+// saw logs target, unmapped, unless it was logged already; an invalid one is
+// none.
+func (c *logPacketConn) saw(target netip.AddrPort) {
+	if target.IsValid() {
 		c.mu.Lock()
 		_, seen := c.seen[target]
 		if !seen {
@@ -363,7 +377,6 @@ func (c *logPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
 			c.logger.Println(fmt.Sprintf("%s -> udp %s", c.client, target))
 		}
 	}
-	return n, addr, err
 }
 
 // WriteICMPTo sends the client an ICMP error with the WriteICMPTo of the session it wraps.
@@ -373,6 +386,14 @@ func (c *logPacketConn) WriteICMPTo(e netflow.ICMPError, target netip.AddrPort) 
 
 func (c *logPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	n, err := c.pc.WriteTo(b, addr)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+// WriteToAddrPort is WriteTo to addr as an AddrPort, written with the
+// WriteToAddrPort of the session if it has one.
+func (c *logPacketConn) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
+	n, err := addrport.WriteTo(c.pc, b, addr)
 	c.read.Add(int64(n))
 	return n, err
 }

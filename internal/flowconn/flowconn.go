@@ -11,6 +11,7 @@ import (
 	"net/netip"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/internal/addrport"
 	"github.com/wzshiming/netflow/internal/connwrap"
 )
 
@@ -46,6 +47,14 @@ type udpConn struct {
 
 func (c udpConn) ReadFrom(b []byte) (int, net.Addr, error)     { return c.pc.ReadFrom(b) }
 func (c udpConn) WriteTo(b []byte, addr net.Addr) (int, error) { return c.pc.WriteTo(b, addr) }
+
+func (c udpConn) ReadFromAddrPort(b []byte) (int, netip.AddrPort, error) {
+	return addrport.ReadFrom(c.pc, b)
+}
+
+func (c udpConn) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
+	return addrport.WriteTo(c.pc, b, addr)
+}
 
 // RelayConn is the conn the reads of c are passed on to, see [connwrap.Conn.RelayConn].
 func (c udpConn) RelayConn() net.Conn { return c.Conn }

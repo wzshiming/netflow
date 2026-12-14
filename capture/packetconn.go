@@ -33,11 +33,21 @@ var _ netflow.UDPConn = (*PacketConn)(nil)
 // ReadFrom returns the next datagram and the target the client sent it to; a
 // closed session or a passed deadline fails it even with datagrams queued.
 func (c *PacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	d, err := c.Next()
+	n, target, err := c.ReadFromAddrPort(b)
 	if err != nil {
 		return 0, nil, err
 	}
-	return copy(b, d.Payload), net.UDPAddrFromAddrPort(d.Target), nil
+	return n, net.UDPAddrFromAddrPort(target), nil
+}
+
+// ReadFromAddrPort is ReadFrom with the target as an AddrPort, which it
+// does not allocate for.
+func (c *PacketConn) ReadFromAddrPort(b []byte) (int, netip.AddrPort, error) {
+	d, err := c.Next()
+	if err != nil {
+		return 0, netip.AddrPort{}, err
+	}
+	return copy(b, d.Payload), d.Target, nil
 }
 
 func (c *PacketConn) Read(b []byte) (int, error) {
@@ -52,6 +62,11 @@ func (c *PacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		return 0, fmt.Errorf("capture: write udp from %v: not a *net.UDPAddr", addr)
 	}
 	return c.writeFrom(b, Unmap(src.AddrPort()))
+}
+
+// WriteToAddrPort sends b to the client as a datagram from addr.
+func (c *PacketConn) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
+	return c.writeFrom(b, Unmap(addr))
 }
 
 // Write sends b to the client as a datagram from Target.

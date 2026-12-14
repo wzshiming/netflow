@@ -93,27 +93,36 @@ func (s *Session) Closed() bool {
 // returns [net.ErrClosed], and once the read deadline passed
 // [os.ErrDeadlineExceeded], even with datagrams queued.
 func (s *Session) ReadFrom(b []byte) (int, net.Addr, error) {
+	n, addr, err := s.ReadFromAddrPort(b)
+	if err != nil {
+		return 0, nil, err
+	}
+	return n, net.UDPAddrFromAddrPort(addr), nil
+}
+
+// ReadFromAddrPort is ReadFrom with the destination as an AddrPort.
+func (s *Session) ReadFromAddrPort(b []byte) (int, netip.AddrPort, error) {
 	for {
 		select {
 		case <-s.closed:
-			return 0, nil, net.ErrClosed
+			return 0, netip.AddrPort{}, net.ErrClosed
 		default:
 		}
 		select {
 		case <-s.readDeadline.Wait():
-			return 0, nil, os.ErrDeadlineExceeded
+			return 0, netip.AddrPort{}, os.ErrDeadlineExceeded
 		default:
 		}
 		d, ready, ok := s.sent.pop()
 		if ok {
-			return copy(b, d.data), net.UDPAddrFromAddrPort(d.addr), nil
+			return copy(b, d.data), d.addr, nil
 		}
 		select {
 		case <-ready:
 		case <-s.closed:
-			return 0, nil, net.ErrClosed
+			return 0, netip.AddrPort{}, net.ErrClosed
 		case <-s.readDeadline.Wait():
-			return 0, nil, os.ErrDeadlineExceeded
+			return 0, netip.AddrPort{}, os.ErrDeadlineExceeded
 		}
 	}
 }
@@ -125,10 +134,15 @@ func (s *Session) WriteTo(b []byte, addr net.Addr) (int, error) {
 	if !ok {
 		return 0, fmt.Errorf("flowtest: write udp from %v: not a *net.UDPAddr", addr)
 	}
+	return s.WriteToAddrPort(b, src.AddrPort())
+}
+
+// WriteToAddrPort is WriteTo from addr as an AddrPort.
+func (s *Session) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
 	if s.Closed() {
 		return 0, net.ErrClosed
 	}
-	s.replies.push(datagram{bytes.Clone(b), addrport.Unmap(src.AddrPort())})
+	s.replies.push(datagram{bytes.Clone(b), addrport.Unmap(addr)})
 	return len(b), nil
 }
 
