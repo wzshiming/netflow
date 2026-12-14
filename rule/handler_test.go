@@ -144,6 +144,43 @@ func TestHandlerSource(t *testing.T) {
 	}
 }
 
+// TestHandlerCaptured checks that a Handler of a capture that took the traffic by the rules already serves by Pass only what sniffing found the rules let through, and by Capture what no rule is found to take.
+func TestHandlerCaptured(t *testing.T) {
+	var s servedBy
+	sources := map[netip.AddrPort]netip.AddrPort{netip.MustParseAddrPort("1.2.3.4:443"): netip.MustParseAddrPort("192.168.1.5:50000")}
+	h := &Handler{
+		Matcher:      fixed(NewMatcher(parseRules(t, "pass:ssh", "lan=tcp<-192.168.1.0/24"), nil)),
+		Capture:      s.handler("capture"),
+		Pass:         s.handler("pass"),
+		Captured:     true,
+		SniffTimeout: 200 * time.Millisecond,
+		Source:       func(f netflow.Flow) netip.AddrPort { return sources[f.Target()] },
+	}
+	for _, test := range []struct {
+		target, send, by, name string
+	}{
+		{"1.2.3.4:443", "SSH-2.0-test\r\n", "pass", ""},
+		{"1.2.3.4:443", "hello", "capture", "lan"},
+	} {
+		conn, client := net.Pipe()
+		go client.Write([]byte(test.send))
+		target := netip.MustParseAddrPort(test.target)
+		h.ServeFlow(t.Context(), flowtest.NewFlow("tcp", target, netip.AddrPortFrom(target.Addr(), 50000), conn))
+		client.Close()
+		if by, name, _ := s.get(); by != test.by || name != test.name {
+			t.Errorf("%q to %s: served by %q, rule %q; want %q, %q", test.send, test.target, by, name, test.by, test.name)
+		}
+	}
+
+	// The source of a flow no rule sniffs is not known: no rule is found to take it, which the capture took all the same.
+	h.Matcher = fixed(NewMatcher(parseRules(t, "lan=tcp<-192.168.1.0/24"), nil))
+	f := flowtest.NewFlow("tcp", netip.MustParseAddrPort("1.2.3.5:443"), netip.MustParseAddrPort("1.2.3.5:50000"), nil)
+	h.ServeFlow(t.Context(), f)
+	if by, name, _ := s.get(); by != "capture" || name != "" {
+		t.Errorf("a flow of an unknown source was served by %q, rule %q; want capture without a rule", by, name)
+	}
+}
+
 // TestHandlerSniffs checks that the flows whose rule depends on their protocol or their domain are sniffed and served as that rule says, and the others handed over unaccepted.
 func TestHandlerSniffs(t *testing.T) {
 	var s servedBy
