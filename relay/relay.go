@@ -198,24 +198,30 @@ func serveReady(w nethttp.ResponseWriter, r *nethttp.Request) {
 // Track returns dial and listen keeping the conns they open, and, for as long
 // as ctx lasts, logs with c.Logger each change of a network's default
 // interface and, with ResetOnChange, closes the conns of that network, which
-// the old interface no longer carries.
+// the old interface no longer carries. Without ResetOnChange, or where the
+// changes cannot be watched, nothing closes the conns, and Track returns dial
+// and listen as they are.
 func (c Config) Track(ctx context.Context, dial netflow.DialFunc, listen netflow.ListenPacketFunc) (netflow.DialFunc, netflow.ListenPacketFunc) {
 	logger := flowlog.OrDefault(c.Logger)
-	relayed := new(tracker.Tracker)
 	changes, err := defaultroute.Watch(ctx)
 	if err != nil {
 		logger.Println(fmt.Sprintf("warning: not watching default interface changes: %v", err))
-	} else {
+		return dial, listen
+	}
+	if !c.ResetOnChange {
 		go func() {
 			for change := range changes {
-				if !c.ResetOnChange {
-					logger.Println(change.String())
-					continue
-				}
-				n, _ := relayed.CloseNetwork(change.Network)
-				logger.Println(fmt.Sprintf("%s: closed %d connections and sessions", change, n))
+				logger.Println(change.String())
 			}
 		}()
+		return dial, listen
 	}
+	relayed := new(tracker.Tracker)
+	go func() {
+		for change := range changes {
+			n, _ := relayed.CloseNetwork(change.Network)
+			logger.Println(fmt.Sprintf("%s: closed %d connections and sessions", change, n))
+		}
+	}()
 	return relayed.DialContext(dial), relayed.ListenPacket(listen)
 }
