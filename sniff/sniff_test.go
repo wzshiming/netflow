@@ -387,3 +387,23 @@ func TestHandlerPassesAFlowSniffedAlreadyOn(t *testing.T) {
 		t.Errorf("served after %v, want the timeout of %v waited once", elapsed, timeout)
 	}
 }
+
+// noDeadlineConn is a conn that refuses a read deadline.
+type noDeadlineConn struct{ net.Conn }
+
+func (noDeadlineConn) SetReadDeadline(time.Time) error { return errors.ErrUnsupported }
+
+func TestHandlerServesAConnThatRefusesADeadline(t *testing.T) {
+	got := make(chan struct{}, 1)
+	h := &Handler{Timeout: testWait, Handler: netflow.HandlerFunc(func(context.Context, netflow.Flow) {
+		got <- struct{}{}
+	})}
+	conn, client := net.Pipe()
+	defer client.Close()
+	h.ServeFlow(t.Context(), flowtest.NewFlow("tcp", testTarget, testClient, noDeadlineConn{conn}))
+	select {
+	case <-got:
+	default:
+		t.Error("the flow of a conn that refuses a deadline was not served")
+	}
+}
