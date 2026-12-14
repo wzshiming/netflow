@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
-	"github.com/wzshiming/netflow/capture"
 	"github.com/wzshiming/netflow/internal/connwrap"
+	"github.com/wzshiming/netflow/internal/flowconn"
 	"github.com/wzshiming/netflow/internal/positive"
 )
 
@@ -76,5 +76,5 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	}
 	// The flow is accepted already, so its Reject can only reset the
 	// connection under the TLS one.
-	h.Handler.ServeFlow(ctx, capture.Accepted(f, conn, func() { connwrap.Reset(conn) }))
+	h.Handler.ServeFlow(ctx, flowconn.Accepted(f, conn, func() { connwrap.Reset(conn) }))
 }

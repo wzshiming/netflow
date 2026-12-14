@@ -226,10 +226,11 @@ type ICMPFlow interface {
 // needs no more of it, as one that serves it with net/http. It accepts it with
 // the accept of its network, the AcceptTCP of a [TCPFlow], the AcceptUDP of a
 // [UDPFlow] or the AcceptICMP of an [ICMPFlow], unless the flow has a method
-// Accept() (net.Conn, error), as those package capture serves do, which
-// returns the conn as it was made: the [*tls.Conn] of package handler/tls
-// stays one, for net/http to tell a request came over TLS. It fails, leaving
-// f unanswered, for a flow that is none of the three.
+// Accept() (net.Conn, error), as the flows of package capture and those
+// handler/tls and sniff serve do, which returns the conn as it was made: the
+// [*tls.Conn] of package handler/tls stays one, for net/http to tell a request
+// came over TLS. It fails, leaving f unanswered, for a flow that is none of the
+// three.
 func Accept(f Flow) (net.Conn, error) {
 	var accept func() (net.Conn, error)
 	switch f := f.(type) {

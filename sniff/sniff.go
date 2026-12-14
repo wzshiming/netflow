@@ -61,11 +61,11 @@ import (
 	"github.com/wzshiming/sni/tlssni"
 
 	"github.com/wzshiming/netflow"
-	"github.com/wzshiming/netflow/capture"
 	"github.com/wzshiming/netflow/internal/addrport"
 	"github.com/wzshiming/netflow/internal/connwrap"
 	"github.com/wzshiming/netflow/internal/datagram"
 	"github.com/wzshiming/netflow/internal/deadline"
+	"github.com/wzshiming/netflow/internal/flowconn"
 	"github.com/wzshiming/netflow/internal/positive"
 )
 
@@ -200,7 +200,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	if protocol != "" {
 		ctx = context.WithValue(ctx, protocolKey{}, protocol)
 	}
-	inner := capture.Accepted(f, served, func() { reject() })
+	inner := flowconn.Accepted(f, served, func() { reject() })
 	h.Handler.ServeFlow(ctx, inner)
 	inner.Reject()
 }
@@ -384,7 +384,8 @@ type replayPacketConn struct {
 var _ netflow.UDPConn = (*replayPacketConn)(nil)
 
 // WaitRead returns at once while datagrams are queued, and else waits for one
-// of the session, see [capture.Session.WaitRead]; it returns
+// of the session, see
+// [github.com/wzshiming/netflow/capture.Session.WaitRead]; it returns
 // [errors.ErrUnsupported] if the session cannot wait.
 func (c *replayPacketConn) WaitRead() error {
 	if c.wait == nil {
