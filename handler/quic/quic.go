@@ -220,7 +220,7 @@ func (s *session) read() {
 	}
 }
 
-// join returns the session as a member of the server of the target addr, joining it, and starting the server if none runs, if it sends to the target first; nil for one more target than maxTargets, or one whose server cannot be started. ended tells that the session ended.
+// join returns the session as a member of the server of the target addr, joining it, and starting the server if none runs, if it sends to the target first; nil for one more target than maxTargets. ended tells that the session ended.
 func (s *session) join(addr netip.AddrPort) (m *member, ended bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -235,9 +235,6 @@ func (s *session) join(addr netip.AddrPort) (m *member, ended bool) {
 	}
 	m = &member{s: s}
 	m.tg = s.h.enter(addr, m)
-	if m.tg == nil {
-		return nil, false
-	}
 	m.touchIdle, m.stopIdle = idle.After(s.idleFor, func() { s.leave(m) })
 	s.joined[addr] = m
 	return m, false
@@ -280,7 +277,7 @@ func (s *session) end() {
 	})
 }
 
-// enter adds m to the members of the server of the target addr, starting it if none runs, and returns the server; nil if it cannot be started.
+// enter adds m to the members of the server of the target addr, starting it if none runs, and returns the server.
 func (h *Handler) enter(addr netip.AddrPort, m *member) *target {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -209,8 +209,7 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 			n, from, err := sock.ReadFrom(message[:])
 			if err != nil {
 				// The kernel reports an error it queued, once, as the error of a read.
-				var errno syscall.Errno
-				if sock.errQueue != nil && errors.As(err, &errno) && sock.errQueue(sendError) == nil {
+				if _, isErrno := errors.AsType[syscall.Errno](err); sock.errQueue != nil && isErrno && sock.errQueue(sendError) == nil {
 					continue
 				}
 				return

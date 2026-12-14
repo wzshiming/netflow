@@ -67,7 +67,7 @@ func ParsePorts(s string) (Ports, error) {
 		return Ports{}, nil
 	}
 	var ranges []PortRange
-	for _, part := range strings.Split(s, ",") {
+	for part := range strings.SplitSeq(s, ",") {
 		part = strings.TrimSpace(part)
 		first, last, isRange := strings.Cut(part, "-")
 		f, err := strconv.ParseUint(strings.TrimSpace(first), 10, 16)
@@ -116,7 +116,7 @@ func (s Ports) String() string {
 // the number of ranges of s.
 func (s Ports) Contains(port uint16) bool {
 	// The range that may hold port is the first that does not end before it.
-	i := sort.Search(len(s.list), func(i int) bool { return s.list[i].Last >= port })
+	i := s.firstNotBefore(port)
 	return i < len(s.list) && s.list[i].First <= port
 }
 
@@ -127,7 +127,7 @@ func (s Ports) ContainsRange(r PortRange) bool {
 		return false
 	}
 	// No two ranges of s are next to one another, so a range s holds whole lies within one.
-	i := sort.Search(len(s.list), func(i int) bool { return s.list[i].Last >= r.First })
+	i := s.firstNotBefore(r.First)
 	return i < len(s.list) && s.list[i].First <= r.First && r.Last <= s.list[i].Last
 }
 
@@ -137,8 +137,14 @@ func (s Ports) Overlaps(r PortRange) bool {
 	if !r.IsValid() {
 		return false
 	}
-	i := sort.Search(len(s.list), func(i int) bool { return s.list[i].Last >= r.First })
+	i := s.firstNotBefore(r.First)
 	return i < len(s.list) && s.list[i].First <= r.Last
+}
+
+// firstNotBefore returns the index of the first range of s that does not end
+// before port, len(s.list) if none.
+func (s Ports) firstNotBefore(port uint16) int {
+	return sort.Search(len(s.list), func(i int) bool { return s.list[i].Last >= port })
 }
 
 // Union returns the set of the ports in s or in any of others.

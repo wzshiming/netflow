@@ -126,11 +126,7 @@ func (h *Handler) maxTargets() int {
 }
 
 // serveCone relays conn, the session of client, through one socket from h.ListenPacket until conn or the socket fails, ctx ends or the session idles.
-func (h *Handler) serveCone(ctx context.Context, conn net.Conn, client netip.AddrPort) {
-	session, ok := conn.(net.PacketConn)
-	if !ok {
-		return
-	}
+func (h *Handler) serveCone(ctx context.Context, conn netflow.UDPConn, client netip.AddrPort) {
 	network := "udp6"
 	if client.Addr().Unmap().Is4() {
 		network = "udp4"
@@ -150,9 +146,9 @@ func (h *Handler) serveCone(ctx context.Context, conn net.Conn, client netip.Add
 	var replies sync.WaitGroup
 	replies.Go(func() {
 		defer end()
-		relayPackets(remote, session, touch)
+		relayPackets(remote, conn, touch)
 	})
-	relayPackets(session, remote, touch)
+	relayPackets(conn, remote, touch)
 	end()
 	replies.Wait()
 }
