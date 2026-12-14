@@ -5,30 +5,32 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/wzshiming/netflow/sniff/protocol"
 )
 
-// Protocol is the protocol of the traffic a Rule matches, which the capture tells by the first bytes or the first datagrams the client sends, see Traffic.Protocol: those of package sniff of netflow, which tells them, by the same names.
+// Protocol is the protocol of the traffic a Rule matches, which the capture tells by the first bytes or the first datagrams the client sends, see Traffic.Protocol: those of package sniff of netflow, which names them in package sniff/protocol.
 type Protocol string
 
 const (
 	// AnyProtocol matches the traffic of every protocol, and the traffic whose protocol is not known.
 	AnyProtocol Protocol = ""
 	// Unknown is the protocol of the traffic the capture read and told none of the others by: a client that sends what none of them starts with, or nothing within the timeout, as that of a protocol whose server speaks first. It is of TCP and of UDP, and tells no domain.
-	Unknown Protocol = "unknown"
+	Unknown = Protocol(protocol.Unknown)
 	// TLS is a TLS connection over TCP: its client sends a ClientHello first, as HTTPS does.
-	TLS Protocol = "tls"
+	TLS = Protocol(protocol.TLS)
 	// HTTP is an HTTP/1 connection over TCP: its client sends a request first.
-	HTTP Protocol = "http"
+	HTTP = Protocol(protocol.HTTP)
 	// HTTP2 is an HTTP/2 connection over TCP without TLS, its client sends the preface of HTTP/2 first.
-	HTTP2 Protocol = "http2"
+	HTTP2 = Protocol(protocol.HTTP2)
 	// SSH is an SSH connection over TCP: its client sends its version first.
-	SSH Protocol = "ssh"
+	SSH = Protocol(protocol.SSH)
 	// SOCKS4 is a SOCKS4 connection over TCP: its client sends a request first.
-	SOCKS4 Protocol = "socks4"
+	SOCKS4 = Protocol(protocol.SOCKS4)
 	// SOCKS5 is a SOCKS5 connection over TCP: its client sends a greeting first.
-	SOCKS5 Protocol = "socks5"
+	SOCKS5 = Protocol(protocol.SOCKS5)
 	// QUIC is a QUIC connection over UDP: its client sends an Initial packet with a ClientHello first, as HTTP/3 does.
-	QUIC Protocol = "quic"
+	QUIC = Protocol(protocol.QUIC)
 )
 
 // protocols are the protocols a rule names, in the order the rules are written with: the network of their traffic, AnyNetwork for one of both, and whether the capture tells the domain of it.
