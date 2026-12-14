@@ -17,7 +17,8 @@ import (
 // Prefixes is a set of IP addresses, held in its simplest form: the fewest
 // prefixes that hold its addresses, disjoint, masked and sorted with IPv4
 // first. The zero Prefixes is the empty set. An IPv4-mapped IPv6 address is an
-// IPv6 address, which no IPv4 prefix holds: Unmap one to match it as IPv4.
+// IPv6 address, which no IPv4 prefix holds: Unmap one to match it as IPv4,
+// and take a prefix of them as IPv4 with [UnmapPrefix].
 //
 // A Prefixes is not changed by its methods, and may be used by several
 // goroutines at once.
