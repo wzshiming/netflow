@@ -5,32 +5,30 @@ import (
 	"path"
 	"slices"
 	"strings"
-
-	"github.com/wzshiming/netflow/sniff"
 )
 
-// Protocol is the protocol of the traffic a Rule matches, which the capture tells by the first bytes or the first datagrams the client sends, see Traffic.Protocol: those of package sniff of netflow, which tells them.
+// Protocol is the protocol of the traffic a Rule matches, which the capture tells by the first bytes or the first datagrams the client sends, see Traffic.Protocol: those of package sniff of netflow, which tells them, by the same names.
 type Protocol string
 
 const (
 	// AnyProtocol matches the traffic of every protocol, and the traffic whose protocol is not known.
 	AnyProtocol Protocol = ""
 	// Unknown is the protocol of the traffic the capture read and told none of the others by: a client that sends what none of them starts with, or nothing within the timeout, as that of a protocol whose server speaks first. It is of TCP and of UDP, and tells no domain.
-	Unknown = Protocol(sniff.Unknown)
+	Unknown Protocol = "unknown"
 	// TLS is a TLS connection over TCP: its client sends a ClientHello first, as HTTPS does.
-	TLS = Protocol(sniff.TLS)
+	TLS Protocol = "tls"
 	// HTTP is an HTTP/1 connection over TCP: its client sends a request first.
-	HTTP = Protocol(sniff.HTTP)
+	HTTP Protocol = "http"
 	// HTTP2 is an HTTP/2 connection over TCP without TLS, its client sends the preface of HTTP/2 first.
-	HTTP2 = Protocol(sniff.HTTP2)
+	HTTP2 Protocol = "http2"
 	// SSH is an SSH connection over TCP: its client sends its version first.
-	SSH = Protocol(sniff.SSH)
+	SSH Protocol = "ssh"
 	// SOCKS4 is a SOCKS4 connection over TCP: its client sends a request first.
-	SOCKS4 = Protocol(sniff.SOCKS4)
+	SOCKS4 Protocol = "socks4"
 	// SOCKS5 is a SOCKS5 connection over TCP: its client sends a greeting first.
-	SOCKS5 = Protocol(sniff.SOCKS5)
+	SOCKS5 Protocol = "socks5"
 	// QUIC is a QUIC connection over UDP: its client sends an Initial packet with a ClientHello first, as HTTP/3 does.
-	QUIC = Protocol(sniff.QUIC)
+	QUIC Protocol = "quic"
 )
 
 // protocols are the protocols a rule names, in the order the rules are written with: the network of their traffic, AnyNetwork for one of both, and whether the capture tells the domain of it.
