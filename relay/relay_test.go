@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/flowlog"
 	"github.com/wzshiming/netflow/flowtest"
 	"github.com/wzshiming/netflow/handler/dns"
@@ -457,5 +458,114 @@ func TestHandlerWithDNSFilterAAAAAnswersAAAAWithoutAddresses(t *testing.T) {
 	p.SkipAllQuestions()
 	if answers, err := p.AllAnswers(); err != nil || len(answers) != 0 {
 		t.Errorf("answers %v (%v), want none", answers, err)
+	}
+}
+
+func TestHandlerRefusingAFamilyRefusesItsFlowsAtOnceButThoseToPort53(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		c       Config
+		target  string
+		refused bool
+	}{
+		{"IPv6 without IPv6", Config{RefuseIPv6: true}, "[2001:db8::1]:443", true},
+		{"IPv6 without IPv6, sniffed", Config{RefuseIPv6: true, Sniff: true}, "[2001:db8::1]:443", true},
+		{"IPv4 without IPv6", Config{RefuseIPv6: true}, "192.0.2.1:443", false},
+		{"IPv4-mapped without IPv4", Config{RefuseIPv4: true}, "[::ffff:192.0.2.1]:443", true},
+		{"IPv4 without IPv4", Config{RefuseIPv4: true}, "192.0.2.1:443", true},
+		{"IPv6 without IPv4", Config{RefuseIPv4: true}, "[2001:db8::1]:443", false},
+		{"IPv6 with both", Config{}, "[2001:db8::1]:443", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logged syncBuffer
+			c := tt.c
+			c.Logger = flowlog.LoggerFunc(func(v ...any) { fmt.Fprintln(&logged, v...) })
+			var dials int
+			dial := func(context.Context, string, string) (net.Conn, error) {
+				dials++
+				return nil, errors.New("dial refused")
+			}
+			conn, peer := net.Pipe()
+			defer peer.Close()
+			f := flowtest.NewFlow("tcp", netip.MustParseAddrPort(tt.target), testClient, conn)
+			c.Handler(dial, refusedListen).ServeFlow(t.Context(), f)
+			if refused := dials == 0; refused != tt.refused || !f.Rejected() {
+				t.Errorf("dialled %d times, rejected %v; want refused at once %v, and the flow rejected", dials, f.Rejected(), tt.refused)
+			}
+			if !strings.HasSuffix(logged.String(), " rejected\n") {
+				t.Errorf("logged %q, want the flow logged as rejected", logged.String())
+			}
+		})
+	}
+}
+
+func TestHandlerRefusingAFamilyServesItsDNSQueriesAsEver(t *testing.T) {
+	to := netip.MustParseAddrPort("[2001:db8::53]:53")
+	session := flowtest.NewSession(testClient, to)
+	session.Send([]byte("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x1c\x00\x01"), to)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// The dial fails, so a reply comes from the filter alone.
+	go Config{RefuseIPv6: true, DNSFilterAAAA: true, Logger: flowlog.LoggerFunc(func(...any) {})}.Handler(refusedDial, refusedListen).ServeFlow(ctx, flowtest.NewFlow("udp", to, testClient, session))
+	if _, _, ok := session.NextReply(5 * time.Second); !ok {
+		t.Fatal("got no reply 5s after the AAAA query to an IPv6 server, want the empty answer of the filter")
+	}
+}
+
+func TestHandlerWrapsTheConnOfEachFlowItAccepts(t *testing.T) {
+	var wrapped []net.Conn
+	var mu sync.Mutex
+	// The dial fails, so the DNS session is answered by the filter alone, and the TCP flow refused.
+	c := Config{
+		DNSFilterAAAA: true,
+		Logger:        flowlog.LoggerFunc(func(...any) {}),
+		WrapConn: func(_ netflow.Flow, conn net.Conn) net.Conn {
+			mu.Lock()
+			defer mu.Unlock()
+			wrapped = append(wrapped, conn)
+			return conn
+		},
+	}
+	to := netip.MustParseAddrPort("192.0.2.53:53")
+	session := flowtest.NewSession(testClient, to)
+	session.Send([]byte("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x1c\x00\x01"), to)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go c.Handler(refusedDial, refusedListen).ServeFlow(ctx, flowtest.NewFlow("udp", to, testClient, session))
+	if _, _, ok := session.NextReply(5 * time.Second); !ok {
+		t.Fatal("got no reply 5s after the query")
+	}
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	refused := flowtest.NewFlow("tcp", netip.MustParseAddrPort("192.0.2.9:443"), testClient, conn)
+	c.Handler(refusedDial, refusedListen).ServeFlow(t.Context(), refused)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(wrapped) != 1 {
+		t.Errorf("wrapped %d conns, want the one of the accepted DNS session and none of the flow whose dial failed", len(wrapped))
+	}
+}
+
+func TestRefuseFamiliesRejectsTheFlowsOfAFamilyKeptOutButThoseToPort53(t *testing.T) {
+	for _, tt := range []struct {
+		target         string
+		noIPv4, noIPv6 bool
+		refused        bool
+	}{
+		{"[2001:db8::1]:443", false, true, true},
+		{"[2001:db8::1]:53", false, true, false},
+		{"192.0.2.1:443", false, true, false},
+		{"[::ffff:192.0.2.1]:443", true, false, true},
+		{"192.0.2.1:53", true, false, false},
+		{"[2001:db8::1]:443", true, false, false},
+		{"[2001:db8::1]:443", false, false, false},
+	} {
+		served := false
+		next := netflow.HandlerFunc(func(context.Context, netflow.Flow) { served = true })
+		f := flowtest.NewFlow("udp", netip.MustParseAddrPort(tt.target), testClient, nil)
+		RefuseFamilies(next, tt.noIPv4, tt.noIPv6).ServeFlow(t.Context(), f)
+		if served == tt.refused || f.Rejected() != tt.refused {
+			t.Errorf("%s without IPv4 %v, IPv6 %v: served %v, rejected %v; want refused %v", tt.target, tt.noIPv4, tt.noIPv6, served, f.Rejected(), tt.refused)
+		}
 	}
 }

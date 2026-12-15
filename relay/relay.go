@@ -61,6 +61,18 @@ type Config struct {
 	// or change the reply. Unlike the other fields it can only be set in
 	// code.
 	DNSMiddleware []dns.Middleware
+	// RefuseIPv4 and RefuseIPv6 refuse at once every flow to an IPv4, and
+	// IPv6, address but those to port 53, a TCP flow with a reset, rather
+	// than relay it: for a network or proxy out that lacks the family, where
+	// such a flow fails all the same, only later, once a capture that opens
+	// a client's connection before its target is dialled kept the client on
+	// that address rather than on to one of the other family. An
+	// IPv4-mapped address is taken as IPv4. They go with DNSFilterA and
+	// DNSFilterAAAA, which keep the addresses of the family from the
+	// clients, and refuse those they have from elsewhere, a literal or an
+	// answer cached before. A refused flow is logged, and refused before
+	// Sniff would accept it.
+	RefuseIPv4, RefuseIPv6 bool
 	// TCPHalfCloseIdle is the HalfCloseTimeout of the tcp.Handler, UDPIdle
 	// the IdleTimeout of the udp.Handler.
 	TCPHalfCloseIdle, UDPIdle time.Duration
@@ -97,6 +109,12 @@ type Config struct {
 	Sniff        bool
 	SniffTimeout time.Duration
 
+	// WrapConn, unless nil, wraps the conn of every flow the handler
+	// accepts, as netflow.WrapConnHandler does, within what logs the flow:
+	// to count, watch or change what every flow carries. Unlike most fields
+	// it can only be set in code.
+	WrapConn func(f netflow.Flow, conn net.Conn) net.Conn
+
 	// ResetOnChange makes Track close the conns of a network when its default
 	// interface changes, so that their clients reconnect through the new one.
 	ResetOnChange bool
@@ -112,6 +130,10 @@ type Config struct {
 // open. With Sniff, each flow is sniffed first, and its domain logged and
 // carried by the ctx of the dial for it, as [netflow.Domain] returns it. A nil dial or listen dials or listens with the zero [net.Dialer] or
 // [net.ListenConfig].
+//
+// A listen of udp.Proxied relays the UDP sessions through the conns of a
+// dialer instead, as through a proxy, and one of udp.SplitTunnels sends the
+// datagrams of VPN tunnels another way.
 //
 // A ready page it serves is served for as long as the process runs.
 func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) netflow.Handler {
@@ -158,11 +180,49 @@ func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) 
 		}
 		go (&nethttp.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}).Serve(page)
 	}
-	h := flowlog.Handler(m, c.Logger)
+	var served netflow.Handler = m
+	if c.WrapConn != nil {
+		served = netflow.WrapConnHandler(m, c.WrapConn)
+	}
+	h := flowlog.Handler(served, c.Logger)
 	if c.Sniff {
 		h = &sniff.Handler{Handler: h, Timeout: c.SniffTimeout}
 	}
+	if c.RefuseIPv4 || c.RefuseIPv6 {
+		// Outside Sniff, which would accept a TCP flow first, and logged as rejected.
+		h = refuseFamilies(h, flowlog.Handler(netflow.RejectHandler(), c.Logger), c.RefuseIPv4, c.RefuseIPv6)
+	}
 	return h
+}
+
+// RefuseFamilies returns a handler that serves each flow with next but those
+// to an address of a family kept out, IPv4 with noIPv4 and IPv6 with noIPv6,
+// which it rejects at once, a TCP flow with a reset, as [Config.RefuseIPv4]
+// and RefuseIPv6 do: such an address comes from elsewhere than the DNS
+// filtered of it, a literal or an answer cached before, and a way out that
+// has no route to it fails the flow all the same, only later, once a capture
+// that opens the client's connection before its target is dialled kept the
+// client on that address rather than on to one of the other family. An
+// IPv4-mapped address is taken as IPv4. The flows to port 53, those of the
+// DNS servers, are served by next as ever.
+//
+// It refuses a flow before what it wraps sees it, so that it wraps a
+// sniff.Handler, which would accept a TCP flow first, rather than serve one.
+func RefuseFamilies(next netflow.Handler, noIPv4, noIPv6 bool) netflow.Handler {
+	return refuseFamilies(next, netflow.RejectHandler(), noIPv4, noIPv6)
+}
+
+// refuseFamilies is RefuseFamilies, serving the flows it refuses with refuse.
+func refuseFamilies(next, refuse netflow.Handler, noIPv4, noIPv6 bool) netflow.Handler {
+	return netflow.HandlerFunc(func(ctx context.Context, f netflow.Flow) {
+		target := f.Target()
+		addr := target.Addr().Unmap()
+		if target.Port() != 53 && (addr.Is4() && noIPv4 || addr.Is6() && noIPv6) {
+			refuse.ServeFlow(ctx, f)
+			return
+		}
+		next.ServeFlow(ctx, f)
+	})
 }
 
 // usable returns, in order, the addresses of addrs a pattern of a ServeMux can name, each once and an IPv4-mapped one as IPv4, and those it cannot, the invalid ones and those with a zone.
