@@ -18,7 +18,6 @@ import (
 	"net"
 	"net/netip"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wzshiming/netflow"
@@ -26,7 +25,6 @@ import (
 	"github.com/wzshiming/netflow/datagram"
 	"github.com/wzshiming/netflow/idle"
 	"github.com/wzshiming/netflow/internal/connwrap"
-	"github.com/wzshiming/netflow/internal/evict"
 	"github.com/wzshiming/netflow/internal/positive"
 )
 
@@ -177,221 +175,53 @@ func relayPackets(src, dst net.PacketConn, touch func()) {
 	}
 }
 
-// relayQueueLen is the default of Handler.QueueSize.
-const relayQueueLen = 64
-
-// relayMaxTargets is the default of Handler.MaxTargets.
-const relayMaxTargets = 256
-
-// relaySession sends each datagram of conn, a UDP session's, to the remote dial opened for its target on the target's first datagram, and each remote's replies back from its target, until conn fails, ctx ends or idleFor passes without a datagram either way; it then closes conn and every remote.
-// Each target dials and sends on its own goroutine, so a slow one delays no other; a remote failing to dial, send or receive is dropped alone, and its target's next datagram dials again.
-// A target holds queueLen datagrams while it dials or sends; more are dropped.
-// A target is dropped as well once idleFor passes without a datagram either way to it, and, when the session holds maxTargets and a datagram arrives for one more, if its last datagram is among the oldest; a negative maxTargets is no limit.
-// dial's ctx ends once its target is dropped.
+// relaySession sends each datagram of conn, a UDP session's, to a conn dial opens for its target at the target's first datagram, and the replies of each back from its target, until conn fails, ctx ends or idleFor passes without a datagram either way; it then closes conn and the conn of every target. The targets are those of a [targetSet] of queueLen, maxTargets and idleFor, a negative maxTargets no limit; a target whose conn fails with an ICMP error, as [netflow.ICMPErrorOf] finds it, has the client told so.
 func relaySession(ctx context.Context, conn netflow.UDPConn, idleFor time.Duration, queueLen, maxTargets int, dial func(ctx context.Context, target string) (net.Conn, error)) {
-	s := &sessionRelay{ctx: ctx, conn: conn, dial: dial, idleFor: idleFor, queueLen: queueLen, maxTargets: maxTargets, targets: make(map[netip.AddrPort]*sessionTarget)}
-	touch, stop := idle.Bind(ctx, idleFor, s.end)
-	defer stop()
-	s.touch = touch
-	s.relayQueries()
-	s.end()
-	s.workers.Wait()
-}
-
-type sessionRelay struct {
-	// ctx is the session's; each target's derives from it.
-	ctx   context.Context
-	conn  netflow.UDPConn
-	dial  func(ctx context.Context, target string) (net.Conn, error)
-	touch func()
-	// idleFor is how long a target may go without a datagram either way.
-	idleFor time.Duration
-	// queueLen is how many datagrams each target holds.
-	queueLen int
-	// maxTargets is how many targets may be live at once; negative means no limit.
-	maxTargets int
-	// clock ticks at each datagram relayed either way.
-	clock atomic.Uint64
-
-	mu      sync.Mutex
-	ended   bool
-	targets map[netip.AddrPort]*sessionTarget
-	workers sync.WaitGroup
-}
-
-// sessionTarget is one target of a session: the datagrams queued for it and, once dialled, its remote.
-type sessionTarget struct {
-	queue chan datagram.Queued
-	// ctx ends when the target is dropped; remote and closed are guarded by sessionRelay.mu.
-	ctx    context.Context
-	cancel context.CancelFunc
-	remote net.Conn
-	closed bool
-	// active is the tick of the session's clock at the target's last datagram, either way.
-	active atomic.Uint64
-	// touchIdle restarts the time the target may idle, and stopIdle ends it.
-	touchIdle func()
-	stopIdle  func() bool
-}
-
-func (s *sessionRelay) relayQueries() {
-	lender := datagram.LendFor(s.conn)
-	defer lender.Close()
-	for {
-		buf := lender.Get()
-		n, addr, err := addrport.ReadFrom(s.conn, buf[:])
-		if err != nil {
-			return
-		}
-		if !addr.IsValid() {
-			lender.Done()
-			continue
-		}
-		tg := s.target(addr)
-		if tg == nil {
-			return
-		}
-		queued := datagram.Queue(buf[:n])
-		lender.Done()
-		select {
-		case tg.queue <- queued:
-		default:
-			queued.Release()
-		}
-	}
-}
-
-// target returns the session's target at addr, starting it if new; nil once the session ended.
-// A new target beyond maxTargets first drops one whose last datagram is among the oldest.
-func (s *sessionRelay) target(addr netip.AddrPort) *sessionTarget {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ended {
-		return nil
-	}
-	if tg, ok := s.targets[addr]; ok {
-		tg.active.Store(s.clock.Add(1))
-		return tg
-	}
-	if s.maxTargets > 0 && len(s.targets) >= s.maxTargets {
-		if idlest, ok := evict.Least(s.targets, func(a, b *sessionTarget) bool { return a.active.Load() < b.active.Load() }); ok {
-			idlest.close()
-		}
-	}
-	ctx, cancel := context.WithCancel(s.ctx)
-	tg := &sessionTarget{queue: make(chan datagram.Queued, s.queueLen), ctx: ctx, cancel: cancel}
-	tg.active.Store(s.clock.Add(1))
-	tg.touchIdle, tg.stopIdle = idle.After(s.idleFor, func() { s.drop(addr, tg) })
-	s.targets[addr] = tg
-	s.workers.Go(func() { s.relayTarget(addr, tg) })
-	return tg
-}
-
-// relayTarget dials tg's remote and sends it tg's queued datagrams until tg is dropped.
-func (s *sessionRelay) relayTarget(addr netip.AddrPort, tg *sessionTarget) {
-	remote, err := s.dial(tg.ctx, addr.String())
-	if err != nil {
-		s.failed(addr, err)
-		s.drop(addr, tg)
-		return
-	}
-	if !s.attach(tg, remote) {
-		remote.Close()
-		return
-	}
-	s.workers.Go(func() { s.relayReplies(addr, tg, remote) })
-	for {
-		select {
-		case datagram := <-tg.queue:
-			_, err := remote.Write(datagram.Data)
-			datagram.Release()
-			if err != nil {
-				s.failed(addr, err)
-				s.drop(addr, tg)
-				return
+	targets := &targetSet[netip.AddrPort]{
+		ctx:      ctx,
+		dial:     func(ctx context.Context, target netip.AddrPort) (net.Conn, error) { return dial(ctx, target.String()) },
+		sourceOf: func(target netip.AddrPort) net.Addr { return net.UDPAddrFromAddrPort(target) },
+		reply: func(source net.Addr, b []byte) error {
+			_, err := conn.WriteTo(b, source)
+			return err
+		},
+		failed: func(target netip.AddrPort, err error) {
+			if e, ok := netflow.ICMPErrorOf(err); ok {
+				conn.WriteICMPTo(e, target)
 			}
-			s.touched(tg)
-		case <-tg.ctx.Done():
-			return
-		}
+		},
+		idleFor:    idleFor,
+		queueLen:   queueLen,
+		maxTargets: maxTargets,
 	}
+	end := func() {
+		conn.Close()
+		targets.close()
+	}
+	touch, stop := idle.Bind(ctx, idleFor, end)
+	defer stop()
+	targets.touched = touch
+	relayQueries(conn, targets)
+	end()
+	targets.wait()
 }
 
-// attach gives tg its remote, unless tg was dropped meanwhile.
-func (s *sessionRelay) attach(tg *sessionTarget, remote net.Conn) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if tg.closed {
-		return false
-	}
-	tg.remote = remote
-	return true
-}
-
-func (s *sessionRelay) relayReplies(addr netip.AddrPort, tg *sessionTarget, remote net.Conn) {
-	defer s.drop(addr, tg)
-	src := net.UDPAddrFromAddrPort(addr)
-	lender := datagram.LendFor(remote)
+// relayQueries sends each datagram of conn to its target in targets, until conn fails or targets is closed.
+func relayQueries(conn netflow.UDPConn, targets *targetSet[netip.AddrPort]) {
+	lender := datagram.LendFor(conn)
 	defer lender.Close()
 	for {
 		buf := lender.Get()
-		n, err := remote.Read(buf[:])
+		n, addr, err := addrport.ReadFrom(conn, buf[:])
 		if err != nil {
-			s.failed(addr, err)
 			return
 		}
-		_, err = s.conn.WriteTo(buf[:n], src)
+		if addr.IsValid() {
+			err = targets.send(addr, buf[:n])
+		}
 		lender.Done()
 		if err != nil {
 			return
 		}
-		s.touched(tg)
 	}
-}
-
-// touched marks a datagram relayed to or from tg: tg is now the session's target most recently active, as it is at each datagram arriving for it, and it and the session idle anew.
-func (s *sessionRelay) touched(tg *sessionTarget) {
-	tg.active.Store(s.clock.Add(1))
-	tg.touchIdle()
-	s.touch()
-}
-
-// failed tells the client, with an ICMP error, that its datagrams to addr met one, as err of the conn of addr tells.
-func (s *sessionRelay) failed(addr netip.AddrPort, err error) {
-	if e, ok := netflow.ICMPErrorOf(err); ok {
-		s.conn.WriteICMPTo(e, addr)
-	}
-}
-
-func (s *sessionRelay) drop(addr netip.AddrPort, tg *sessionTarget) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.targets[addr] == tg {
-		delete(s.targets, addr)
-	}
-	tg.close()
-}
-
-// close stops tg, ending the ctx of its dial, and closes its remote; the caller holds sessionRelay.mu.
-func (tg *sessionTarget) close() {
-	if tg.closed {
-		return
-	}
-	tg.closed = true
-	tg.stopIdle()
-	tg.cancel()
-	if tg.remote != nil {
-		tg.remote.Close()
-	}
-}
-
-func (s *sessionRelay) end() {
-	s.conn.Close()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.ended = true
-	for _, tg := range s.targets {
-		tg.close()
-	}
-	s.targets = nil
 }
