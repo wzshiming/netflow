@@ -132,8 +132,8 @@ type Config struct {
 // [net.ListenConfig].
 //
 // A listen of udp.Proxied relays the UDP sessions through the conns of a
-// dialer instead, as through a proxy, and one of udp.SplitTunnels sends the
-// datagrams of VPN tunnels another way.
+// dialer instead, as through a proxy, and one of udp.Split sends the sessions
+// of the datagrams its match reports, such as those of a VPN tunnel, another way.
 //
 // A ready page it serves is served for as long as the process runs.
 func (c Config) Handler(dial netflow.DialFunc, listen netflow.ListenPacketFunc) netflow.Handler {
