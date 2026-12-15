@@ -82,9 +82,9 @@
 // Package capture provides what a capture builds the flows it takes with.
 // Package relay assembles the handler a capture serves its flows with.
 //
-// The package depends on the standard library and package netset alone, which
-// depends on nothing else, so a handler needs no network stack to be written
-// or tested.
+// The package depends on the standard library and packages netset and
+// addrport alone, which depend on nothing else, so a handler needs no network
+// stack to be written or tested.
 package netflow
 
 import (
