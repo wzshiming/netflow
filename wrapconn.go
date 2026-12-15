@@ -2,8 +2,11 @@ package netflow
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/netip"
+
+	"github.com/wzshiming/netflow/addrport"
 )
 
 // WrapConnHandler returns a handler that serves each flow with next, the conn
@@ -20,6 +23,15 @@ import (
 // WriteICMPTo of a [UDPConn] and the WriteICMP of an [ICMPConn]. The datagrams
 // of a UDP session go through the ReadFrom and WriteTo of the wrapper if it is
 // a [net.PacketConn], and else past it, through those of the conn it wraps.
+//
+// What a relay looks for beyond net.Conn to move the bytes faster goes through
+// the wrapper as well, so that wrapping a conn keeps it: the conn of a TCP flow
+// is an [io.ReaderFrom] and an [io.WriterTo] that copy with those of the
+// wrapper, where it has them, as io.Copy between two sockets does inside the
+// kernel, and tells it is the wrapper reads and writes go to with a method
+// RelayConn() net.Conn; that of a UDP session reads and writes a datagram with
+// its address as a [netip.AddrPort], see [addrport.ReadFrom], with the methods
+// of the wrapper, or of the conn past it, where they have them.
 func WrapConnHandler(next Handler, wrap func(f Flow, conn net.Conn) net.Conn) Handler {
 	return HandlerFunc(func(ctx context.Context, f Flow) {
 		next.ServeFlow(ctx, wrapFlow(f, wrap))
@@ -69,6 +81,15 @@ type wrappedTCPConn struct {
 
 func (c wrappedTCPConn) CloseWrite() error { return c.inner.CloseWrite() }
 
+// ReadFrom writes what r reads to the client with the ReadFrom of the wrapper, if it has one.
+func (c wrappedTCPConn) ReadFrom(r io.Reader) (int64, error) { return io.Copy(c.Conn, r) }
+
+// WriteTo writes what the client sends to w with the WriteTo of the wrapper, if it has one.
+func (c wrappedTCPConn) WriteTo(w io.Writer) (int64, error) { return io.Copy(w, c.Conn) }
+
+// RelayConn returns the wrapper, which reads, writes, deadlines and copies go to.
+func (c wrappedTCPConn) RelayConn() net.Conn { return c.Conn }
+
 // Reset resets the client, then closes the wrapper, which then finds the conn closed already.
 func (c wrappedTCPConn) Reset() error {
 	err := c.inner.Reset()
@@ -105,6 +126,16 @@ func (c wrappedUDPConn) ReadFrom(p []byte) (int, net.Addr, error) { return c.pac
 
 func (c wrappedUDPConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	return c.packet.WriteTo(p, addr)
+}
+
+// ReadFromAddrPort reads a datagram as ReadFrom does, see [addrport.ReadFrom].
+func (c wrappedUDPConn) ReadFromAddrPort(p []byte) (int, netip.AddrPort, error) {
+	return addrport.ReadFrom(c.packet, p)
+}
+
+// WriteToAddrPort writes a datagram as WriteTo does, see [addrport.WriteTo].
+func (c wrappedUDPConn) WriteToAddrPort(p []byte, addr netip.AddrPort) (int, error) {
+	return addrport.WriteTo(c.packet, p, addr)
 }
 
 func (c wrappedUDPConn) WriteICMPTo(e ICMPError, target netip.AddrPort) error {

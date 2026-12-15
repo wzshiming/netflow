@@ -132,7 +132,7 @@ func Handler(next netflow.Handler, logger Logger) netflow.Handler {
 		}
 		lf.name += domainSuffix(ctx)
 		logger.Println(lf.name)
-		next.ServeFlow(ctx, lf.served())
+		netflow.WrapConnHandler(next, lf.wrap).ServeFlow(ctx, lf.served())
 		lf.end()
 	})
 }
@@ -143,7 +143,7 @@ var (
 	_ netflow.ICMPFlow = logICMPFlow{}
 )
 
-// logFlow is a flow that counts the bytes of its accepted conn, and keeps how its handler refused it.
+// logFlow is a flow that keeps how its handler refused it, and, wrapped with netflow.WrapConnHandler, counts the bytes of the conn it accepted.
 type logFlow struct {
 	netflow.Flow
 	// name is the flow as its log lines begin: its client, network and target.
@@ -172,7 +172,7 @@ func (f *logFlow) refused(how string) {
 	}
 }
 
-// served returns f as the flow of its network it wraps, a netflow.TCPFlow, UDPFlow or ICMPFlow, whose accept counts the bytes of its conn and whose refusals are logged.
+// served returns f as the flow of its network it wraps, a netflow.TCPFlow, UDPFlow or ICMPFlow, whose refusals are logged.
 func (f *logFlow) served() netflow.Flow {
 	if tf, ok := netflow.AsTCP(f.Flow); ok {
 		return logTCPFlow{f, tf}
@@ -186,18 +186,16 @@ func (f *logFlow) served() netflow.Flow {
 	return f
 }
 
-// count returns conn counting its bytes, the conn whose bytes the flow is logged with.
-func (f *logFlow) count(conn net.Conn) *logConn {
+// wrap returns conn, the one the flow was accepted with, counting its bytes, and for a UDP session also logging each further target the client sends to: the wrap of netflow.WrapConnHandler, which passes on what the conn of its network does beyond net.Conn.
+func (f *logFlow) wrap(_ netflow.Flow, conn net.Conn) net.Conn {
 	lc := &logConn{Conn: connwrap.Conn{Conn: conn}}
 	f.mu.Lock()
 	f.conn = lc
 	f.mu.Unlock()
+	if pc, ok := conn.(net.PacketConn); ok && f.Network() == "udp" {
+		return &logPacketConn{logConn: lc, pc: pc, logger: f.logger, client: f.Client(), seen: map[netip.AddrPort]struct{}{addrport.Unmap(f.Target()): {}}}
+	}
 	return lc
-}
-
-// countPackets returns conn, a UDP session, counting its bytes and logging each further target the client sends to.
-func (f *logFlow) countPackets(conn netflow.UDPConn) *logPacketConn {
-	return &logPacketConn{logConn: f.count(conn), pc: conn, logger: f.logger, client: f.Client(), seen: map[netip.AddrPort]struct{}{addrport.Unmap(f.Target()): {}}}
 }
 
 // logTCPFlow is a logFlow of a netflow.TCPFlow.
@@ -206,14 +204,7 @@ type logTCPFlow struct {
 	tcp netflow.TCPFlow
 }
 
-// AcceptTCP returns the flow's conn counting its bytes, passing its CloseWrite and Reset on.
-func (f logTCPFlow) AcceptTCP() (netflow.TCPConn, error) {
-	conn, err := f.tcp.AcceptTCP()
-	if err != nil {
-		return nil, err
-	}
-	return f.count(conn), nil
-}
+func (f logTCPFlow) AcceptTCP() (netflow.TCPConn, error) { return f.tcp.AcceptTCP() }
 
 // Drop drops the flow.
 func (f logTCPFlow) Drop() {
@@ -227,14 +218,7 @@ type logUDPFlow struct {
 	udp netflow.UDPFlow
 }
 
-// AcceptUDP returns the flow's conn counting its bytes and logging each further target the client sends to, passing its WriteICMPTo on.
-func (f logUDPFlow) AcceptUDP() (netflow.UDPConn, error) {
-	conn, err := f.udp.AcceptUDP()
-	if err != nil {
-		return nil, err
-	}
-	return f.countPackets(conn), nil
-}
+func (f logUDPFlow) AcceptUDP() (netflow.UDPConn, error) { return f.udp.AcceptUDP() }
 
 // logICMPFlow is a logFlow of a netflow.ICMPFlow.
 type logICMPFlow struct {
@@ -242,31 +226,13 @@ type logICMPFlow struct {
 	icmp netflow.ICMPFlow
 }
 
-// AcceptICMP returns the flow's conn counting its bytes, passing its WriteICMP on.
-func (f logICMPFlow) AcceptICMP() (netflow.ICMPConn, error) {
-	conn, err := f.icmp.AcceptICMP()
-	if err != nil {
-		return nil, err
-	}
-	return logICMPConn{f.count(conn), conn}, nil
-}
+func (f logICMPFlow) AcceptICMP() (netflow.ICMPConn, error) { return f.icmp.AcceptICMP() }
 
 // RejectICMP refuses the flow with the ICMP error e, as [netflow.RejectICMP]
 // does the flow it wraps, the flow of its network.
 func (f *logFlow) RejectICMP(e netflow.ICMPError) {
 	f.refused(e.Error())
 	netflow.RejectICMP(f.Flow, e)
-}
-
-// logICMPConn is the conn of an ICMP echo session counting its bytes.
-type logICMPConn struct {
-	*logConn
-	icmp netflow.ICMPConn
-}
-
-// WriteICMP sends the client an ICMP error with the WriteICMP of the conn it wraps.
-func (c logICMPConn) WriteICMP(e netflow.ICMPError) error {
-	return c.icmp.WriteICMP(e)
 }
 
 // end logs how the flow ended, once its handler returned: one never accepted was refused as its handler refused it, or else rejected by what serves the flows.
@@ -323,7 +289,7 @@ const maxSeen = 1024
 // logPacketConn is the conn of a UDP session, which also logs each target its client first sends to after the flow's own.
 type logPacketConn struct {
 	*logConn
-	pc     netflow.UDPConn
+	pc     net.PacketConn
 	logger Logger
 	client netip.AddrPort
 	mu     sync.Mutex
@@ -368,11 +334,6 @@ func (c *logPacketConn) saw(target netip.AddrPort) {
 			c.logger.Println(fmt.Sprintf("%s -> udp %s", c.client, target))
 		}
 	}
-}
-
-// WriteICMPTo sends the client an ICMP error with the WriteICMPTo of the session it wraps.
-func (c *logPacketConn) WriteICMPTo(e netflow.ICMPError, target netip.AddrPort) error {
-	return c.pc.WriteICMPTo(e, target)
 }
 
 func (c *logPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {

@@ -1,9 +1,12 @@
 package netflow_test
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -242,4 +245,123 @@ func TestTheWrappedUDPConnSendsItsDatagramsThroughAWrapperThatIsAPacketConnElseP
 			t.Errorf("wrapper a PacketConn %v: the session sent the ICMP errors %v, want %v", packet, sent, e)
 		}
 	}
+}
+
+// copyingConn is a wrapper of a TCP flow's conn that counts the copies passed through its ReadFrom and WriteTo.
+type copyingConn struct {
+	net.Conn
+
+	mu                  sync.Mutex
+	readFroms, writeTos int
+}
+
+func (c *copyingConn) ReadFrom(r io.Reader) (int64, error) {
+	c.mu.Lock()
+	c.readFroms++
+	c.mu.Unlock()
+	return io.Copy(c.Conn, r)
+}
+
+func (c *copyingConn) WriteTo(w io.Writer) (int64, error) {
+	c.mu.Lock()
+	c.writeTos++
+	c.mu.Unlock()
+	return io.Copy(w, c.Conn)
+}
+
+// A copy to or from the conn of a TCP flow goes through the ReadFrom and WriteTo of its wrapper, which RelayConn tells, as one of the conn itself would: a relay keeps copying inside the kernel through a wrapper that does.
+func TestTheWrappedTCPConnCopiesThroughTheWrapper(t *testing.T) {
+	a, b := tcpPair(t)
+	go func() {
+		b.Write([]byte("hello"))
+		b.CloseWrite()
+		io.Copy(io.Discard, b)
+	}()
+	var wrapper *copyingConn
+	wrap := func(_ netflow.Flow, c net.Conn) net.Conn {
+		wrapper = &copyingConn{Conn: c}
+		return wrapper
+	}
+	f := flowtest.NewFlow("tcp", wrapTarget, wrapClient, a)
+	netflow.WrapConnHandler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
+		tf, _ := netflow.AsTCP(f)
+		c, err := tf.AcceptTCP()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if relayed, ok := c.(interface{ RelayConn() net.Conn }); !ok || relayed.RelayConn() != wrapper {
+			t.Errorf("%T tells no RelayConn of the wrapper", c)
+		}
+		var got bytes.Buffer
+		if n, err := io.Copy(&got, c); n != 5 || err != nil || got.String() != "hello" {
+			t.Errorf("copied %d bytes %q from the client, %v; want hello", n, got.String(), err)
+		}
+		if _, err := io.Copy(c, struct{ io.Reader }{strings.NewReader("reply")}); err != nil {
+			t.Errorf("copy to the client: %v", err)
+		}
+	}), wrap).ServeFlow(context.Background(), f)
+	wrapper.mu.Lock()
+	defer wrapper.mu.Unlock()
+	if wrapper.writeTos != 1 || wrapper.readFroms != 1 {
+		t.Errorf("copies through the WriteTo of the wrapper %d, its ReadFrom %d; want one each", wrapper.writeTos, wrapper.readFroms)
+	}
+}
+
+// The conn of a UDP session reads and writes a datagram with its address as an AddrPort, through the wrapper that is a PacketConn.
+func TestTheWrappedUDPConnReadsAndWritesAddrPorts(t *testing.T) {
+	session := flowtest.NewSession(wrapClient, wrapTarget)
+	session.Send([]byte("query"), wrapTarget)
+	f := flowtest.NewFlow("udp", wrapTarget, wrapClient, session)
+	wraps := &wrapRecorder{packet: true}
+	netflow.WrapConnHandler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
+		uf, _ := netflow.AsUDP(f)
+		c, err := uf.AcceptUDP()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc, ok := c.(interface {
+			ReadFromAddrPort([]byte) (int, netip.AddrPort, error)
+			WriteToAddrPort([]byte, netip.AddrPort) (int, error)
+		})
+		if !ok {
+			t.Fatalf("%T reads and writes no AddrPort", c)
+		}
+		buf := make([]byte, 16)
+		if n, from, err := pc.ReadFromAddrPort(buf); err != nil || string(buf[:n]) != "query" || from != wrapTarget {
+			t.Errorf("ReadFromAddrPort = %q from %v, %v; want query to %v", buf[:n], from, err, wrapTarget)
+		}
+		if _, err := pc.WriteToAddrPort([]byte("reply"), wrapTarget); err != nil {
+			t.Errorf("WriteToAddrPort: %v", err)
+		}
+	}), wraps.wrap).ServeFlow(context.Background(), f)
+	if reply, from, ok := session.NextReply(time.Second); !ok || string(reply) != "reply" || from != wrapTarget {
+		t.Errorf("the client got %q from %v (%v), want the reply from %v", reply, from, ok, wrapTarget)
+	}
+	if writes, _ := wraps.all()[0].counts(); writes != 1 {
+		t.Errorf("%d datagrams went through the wrapper, want the reply", writes)
+	}
+}
+
+// tcpPair returns both ends of a loopback TCP connection, closed when the test ends.
+func tcpPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c.Close()
+		p.Close()
+	})
+	return c.(*net.TCPConn), p.(*net.TCPConn)
 }
