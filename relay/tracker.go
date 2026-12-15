@@ -38,10 +38,22 @@ func (t *tracker) DialContext(dial netflow.DialFunc) netflow.DialFunc {
 		if err != nil {
 			return nil, err
 		}
-		tc := &trackedConn{Conn: connwrap.Conn{Conn: conn}, t: t}
+		var tc net.Conn
+		if pc, ok := conn.(net.PacketConn); ok && !isUDPConn(conn) {
+			tc = &trackedPacketDialConn{Conn: conn, packet: pc, t: t}
+		} else {
+			tc = &trackedConn{Conn: connwrap.Conn{Conn: conn}, t: t}
+		}
 		t.add(tc, isIPv6(conn.RemoteAddr()))
 		return tc, nil
 	}
+}
+
+// isUDPConn reports whether conn is a *net.UDPConn, which, dialled, is
+// connected: it reaches its target alone, though it is a net.PacketConn.
+func isUDPConn(conn net.Conn) bool {
+	_, ok := conn.(*net.UDPConn)
+	return ok
 }
 
 // ListenPacket returns a function that opens a packet socket with listen and
@@ -124,6 +136,31 @@ type trackedConn struct {
 func (c *trackedConn) Close() error {
 	c.t.remove(c)
 	return c.Conn.Close()
+}
+
+// trackedPacketDialConn is a tracked dialled conn that is a net.PacketConn and
+// can address any destination, as the UDP association of a SOCKS5 proxy can:
+// it stays a net.PacketConn, so that udp.Proxied relays a session through it
+// full cone, as through the conn it wraps. It passes all but its Close on to
+// that conn; the ReadFrom and WriteTo of a packet conn take the names of the
+// copies a [connwrap.Conn] passes on, which a datagram conn has no use for.
+type trackedPacketDialConn struct {
+	net.Conn
+	packet net.PacketConn
+	t      *tracker
+}
+
+func (c *trackedPacketDialConn) Close() error {
+	c.t.remove(c)
+	return c.Conn.Close()
+}
+
+func (c *trackedPacketDialConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	return c.packet.ReadFrom(b)
+}
+
+func (c *trackedPacketDialConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	return c.packet.WriteTo(b, addr)
 }
 
 // trackedPacketConn is a tracked packet conn, which passes all but its Close on

@@ -7,7 +7,9 @@ import (
 	"net"
 	"testing"
 
+	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/datagram"
+	"github.com/wzshiming/netflow/handler/udp"
 )
 
 // testNet dials TCP and listens UDP on loopback, whatever address it is asked for, keeping the family.
@@ -233,5 +235,66 @@ func TestTrackedPacketConnCanBeWaitedOn(t *testing.T) {
 	defer pc.Close()
 	if datagram.Waiter(pc) == nil {
 		t.Error("a reader cannot wait on a tracked UDP socket, so it holds a buffer while idle")
+	}
+}
+
+// association is a dialled conn that can address any destination, as the UDP association of a SOCKS5 proxy can: a net.PacketConn that is no *net.UDPConn.
+type association struct{ *net.UDPConn }
+
+// A dialled conn that can address any destination stays a net.PacketConn through the tracker, and a dialled *net.UDPConn, connected to its target alone, stays no packet conn that a relay would send to any destination through.
+func TestTrackerKeepsWhetherADialledConnAddressesAnyDestination(t *testing.T) {
+	sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tr tracker
+	dial := tr.DialContext(func(ctx context.Context, network, address string) (net.Conn, error) {
+		return association{sock}, nil
+	})
+	conn, err := dial(t.Context(), "udp", "192.0.2.1:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := conn.(net.PacketConn); !ok {
+		t.Errorf("the tracked conn of a %T is a %T, no net.PacketConn", association{}, conn)
+	}
+	if n, _ := tr.CloseNetwork("ip4"); n != 1 {
+		t.Errorf("CloseNetwork(ip4) = %d, want the association tracked", n)
+	}
+
+	connected, err := tr.DialContext(nil)(t.Context(), "udp4", sock.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connected.Close()
+	if _, ok := connected.(net.PacketConn); ok {
+		t.Errorf("the tracked conn of a dialled *net.UDPConn is a %T, a net.PacketConn", connected)
+	}
+}
+
+// udp.Proxied relays a session full cone through a tracked dial of a conn that can address any destination: one dial, whatever the destinations.
+func TestProxiedThroughTheTrackerIsFullCone(t *testing.T) {
+	var dials int
+	var tr tracker
+	dial := tr.DialContext(func(ctx context.Context, network, address string) (net.Conn, error) {
+		dials++
+		sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			return nil, err
+		}
+		return association{sock}, nil
+	})
+	pc, err := udp.Proxied(netflow.DialFunc(dial), udp.ProxiedOptions{})(t.Context(), "udp4", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	for _, port := range []int{9, 7} {
+		if _, err := pc.WriteTo([]byte("x"), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}); err != nil {
+			t.Fatalf("WriteTo port %d = %v", port, err)
+		}
+	}
+	if dials != 1 {
+		t.Errorf("dialled %d times for two destinations, want once: the session is full cone", dials)
 	}
 }
