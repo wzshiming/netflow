@@ -36,6 +36,22 @@ jobs:
       - name: Tidy
         if: matrix.os == 'ubuntu-latest'
         run: go mod tidy -diff
+      # A module imports no internal package of another: each is released on
+      # its own, and an internal package keeps no compatibility across versions.
+      - name: Imports no internal package of another module
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          module=$(go list -m)
+          bad=$(go list -f '{{range .Imports}}{{.}}
+          {{end}}{{range .TestImports}}{{.}}
+          {{end}}{{range .XTestImports}}{{.}}
+          {{end}}' ./... | grep -E '(^|/)internal(/|$)' | grep -v "^$module/" | sort -u || true)
+          if [ -n "$bad" ]; then
+            echo "$module imports internal packages of another module:"
+            echo "$bad"
+            exit 1
+          fi
       - name: Vet
         run: go vet ./...
       - name: Test
