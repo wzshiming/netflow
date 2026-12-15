@@ -162,13 +162,14 @@ func (s *targetSet[K]) relay(key K, tg *relayTarget, conn net.Conn) {
 	for {
 		select {
 		case queued := <-tg.queue:
+			// Touched before the datagram goes, so that what it makes happen comes after.
+			s.touch(tg)
 			_, err := conn.Write(queued.Data)
 			queued.Release()
 			if err != nil {
 				s.fail(key, tg, err)
 				return
 			}
-			s.touch(tg)
 		case <-tg.ctx.Done():
 			return
 		}
@@ -198,17 +199,18 @@ func (s *targetSet[K]) relayReplies(key K, tg *relayTarget, conn net.Conn) {
 			s.fail(key, tg, err)
 			return
 		}
+		// Touched before the reply is handed on, as a datagram before it is sent.
+		s.touch(tg)
 		err = s.reply(source, buf[:n])
 		lender.Done()
 		if err != nil {
 			s.drop(key, tg)
 			return
 		}
-		s.touch(tg)
 	}
 }
 
-// touch marks a datagram relayed to or from tg: tg is now the target most recently active, as it is at each datagram arriving for it, and it idles anew.
+// touch marks a datagram relayed to or from tg, before it is sent or handed on, so that whatever it makes happen comes after: tg is now the target most recently active, as it is at each datagram arriving for it, and it idles anew.
 func (s *targetSet[K]) touch(tg *relayTarget) {
 	tg.active.Store(s.clock.Add(1))
 	tg.touchIdle()
