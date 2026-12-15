@@ -1,6 +1,7 @@
 package udp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -11,49 +12,20 @@ import (
 	"github.com/wzshiming/netflow"
 )
 
-func TestIsTunnelDatagram(t *testing.T) {
-	wireGuard := func(kind byte, size int) []byte {
-		b := make([]byte, size)
-		b[0] = kind
-		for i := 4; i < size; i++ {
-			b[i] = 0xa5
-		}
-		return b
-	}
-	for _, scenario := range []struct {
-		name string
-		b    []byte
-		want bool
-	}{
-		{"handshake initiation", wireGuard(1, 148), true},
-		{"handshake response", wireGuard(2, 92), true},
-		{"cookie reply", wireGuard(3, 64), true},
-		{"keepalive", wireGuard(4, 32), true},
-		{"transport data", wireGuard(4, 16+1280+16), true},
-		{"disco", append([]byte("TS\xf0\x9f\x92\xac"), make([]byte, 40)...), true},
-		{"initiation of another length", wireGuard(1, 149), false},
-		{"transport data not padded", wireGuard(4, 33), false},
-		{"type 5", wireGuard(5, 32), false},
-		{"reserved bytes set", append([]byte{4, 0, 1, 0}, make([]byte, 28)...), false},
-		{"QUIC initial", append([]byte{0xc0, 0, 0, 0, 1}, make([]byte, 1195)...), false},
-		{"STUN binding request", append([]byte{0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42}, make([]byte, 12)...), false},
-		{"empty", nil, false},
-	} {
-		if got := IsTunnelDatagram(scenario.b); got != scenario.want {
-			t.Errorf("%s: IsTunnelDatagram = %v, want %v", scenario.name, got, scenario.want)
-		}
-	}
-}
+// divertPrefix starts the datagrams divertMatch reports.
+var divertPrefix = []byte("divert:")
 
-// tunnelListener opens loopback UDP sockets, or fails with err, and keeps them.
-type tunnelListener struct {
+func divertMatch(b []byte, _ net.Addr) bool { return bytes.HasPrefix(b, divertPrefix) }
+
+// splitListener opens loopback UDP sockets, or fails with err, and keeps them.
+type splitListener struct {
 	err error
 
 	mu      sync.Mutex
 	sockets []net.PacketConn
 }
 
-func (l *tunnelListener) ListenPacket(ctx context.Context, network, _ string) (net.PacketConn, error) {
+func (l *splitListener) ListenPacket(ctx context.Context, network, _ string) (net.PacketConn, error) {
 	if l.err != nil {
 		return nil, l.err
 	}
@@ -67,23 +39,28 @@ func (l *tunnelListener) ListenPacket(ctx context.Context, network, _ string) (n
 	return pc, nil
 }
 
-func (l *tunnelListener) opened() int {
+func (l *splitListener) opened() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.sockets)
 }
 
-var _ netflow.PacketListener = (*tunnelListener)(nil)
+var _ netflow.PacketListener = (*splitListener)(nil)
 
-// tunnelAddrEcho is a UDP server that answers every datagram with its own address, so the reply tells the socket it went to.
-func tunnelAddrEcho(t *testing.T) *net.UDPAddr {
+// splitAddrEcho is a UDP server that answers every datagram with its own address, so the reply tells the socket it went to.
+func splitAddrEcho(t *testing.T) *net.UDPAddr {
 	return proxiedUDPServer(t, func(_ []byte, from net.Addr) []byte { return []byte(from.String()) })
 }
 
-func TestSplitTunnelsMovesASessionToDirectAtItsFirstTunnelDatagram(t *testing.T) {
-	server := tunnelAddrEcho(t)
-	inner, direct := &tunnelListener{}, &tunnelListener{}
-	pc, err := SplitTunnels(inner, direct).ListenPacket(context.Background(), "udp4", ":0")
+func TestSplitMovesASessionToDivertAtItsFirstMatchingDatagram(t *testing.T) {
+	server := splitAddrEcho(t)
+	inner, direct := &splitListener{}, &splitListener{}
+	var matched []string
+	match := func(b []byte, addr net.Addr) bool {
+		matched = append(matched, addr.String())
+		return divertMatch(b, addr)
+	}
+	pc, err := Split(inner, direct, match).ListenPacket(context.Background(), "udp4", ":0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,8 +81,7 @@ func TestSplitTunnelsMovesASessionToDirectAtItsFirstTunnelDatagram(t *testing.T)
 		}
 	}()
 	reply := func() string { return testReceive(t, replies, "the reply") }
-	keepalive := make([]byte, 32)
-	keepalive[0] = 4
+	keepalive := append(divertPrefix, "keepalive"...)
 
 	if _, err := pc.WriteTo([]byte("hello"), server); err != nil {
 		t.Fatal(err)
@@ -117,7 +93,10 @@ func TestSplitTunnelsMovesASessionToDirectAtItsFirstTunnelDatagram(t *testing.T)
 		t.Fatal(err)
 	}
 	if got := reply(); direct.opened() != 1 || got != direct.sockets[0].LocalAddr().String() {
-		t.Fatalf("the WireGuard datagram went from %s, want direct's socket", got)
+		t.Fatalf("the matching datagram went from %s, want divert's socket", got)
+	}
+	if len(matched) != 2 || matched[1] != server.String() {
+		t.Fatalf("match was given the destinations %v, want %s for each datagram", matched, server)
 	}
 	// The session stays with direct, the socket of inner is closed.
 	if _, err := pc.WriteTo([]byte("again"), server); err != nil {
@@ -135,14 +114,13 @@ func TestSplitTunnelsMovesASessionToDirectAtItsFirstTunnelDatagram(t *testing.T)
 	}
 }
 
-func TestSplitTunnelsCarriesTunnelsThatInnerRefuses(t *testing.T) {
-	server := tunnelAddrEcho(t)
+func TestSplitCarriesTheDatagramsInnerRefuses(t *testing.T) {
+	server := splitAddrEcho(t)
 	refused := errors.New("udp blocked")
-	inner, direct := &tunnelListener{err: refused}, &tunnelListener{}
-	pc, _ := SplitTunnels(inner, direct).ListenPacket(context.Background(), "udp4", ":0")
+	inner, direct := &splitListener{err: refused}, &splitListener{}
+	pc, _ := Split(inner, direct, divertMatch).ListenPacket(context.Background(), "udp4", ":0")
 	defer pc.Close()
-	disco := append([]byte("TS\xf0\x9f\x92\xac"), make([]byte, 40)...)
-	if _, err := pc.WriteTo(disco, server); err != nil {
+	if _, err := pc.WriteTo(append(divertPrefix, "hello"...), server); err != nil {
 		t.Fatal(err)
 	}
 	pc.SetReadDeadline(time.Now().Add(testWait))
@@ -152,18 +130,18 @@ func TestSplitTunnelsCarriesTunnelsThatInnerRefuses(t *testing.T) {
 		t.Fatalf("read %q, %v, want the reply to direct's socket", buf[:n], err)
 	}
 	if _, err := pc.WriteTo([]byte("plain"), server); err != nil {
-		t.Fatalf("a plain datagram after the tunnel's: %v", err)
+		t.Fatalf("a plain datagram after the diverted one: %v", err)
 	}
 
-	other, _ := SplitTunnels(inner, direct).ListenPacket(context.Background(), "udp4", ":0")
+	other, _ := Split(inner, direct, divertMatch).ListenPacket(context.Background(), "udp4", ":0")
 	defer other.Close()
 	if _, err := other.WriteTo([]byte("plain"), server); !errors.Is(err, refused) {
 		t.Fatalf("a plain first datagram: %v, want inner's error", err)
 	}
 }
 
-func TestSplitTunnelsCloseEndsAReadBeforeTheFirstDatagram(t *testing.T) {
-	pc, _ := SplitTunnels(&tunnelListener{}, &tunnelListener{}).ListenPacket(context.Background(), "udp4", ":0")
+func TestSplitCloseEndsAReadBeforeTheFirstDatagram(t *testing.T) {
+	pc, _ := Split(&splitListener{}, &splitListener{}, divertMatch).ListenPacket(context.Background(), "udp4", ":0")
 	done := make(chan error)
 	go func() {
 		_, _, err := pc.ReadFrom(make([]byte, 16))
@@ -181,5 +159,21 @@ func TestSplitTunnelsCloseEndsAReadBeforeTheFirstDatagram(t *testing.T) {
 	}
 	if _, err := pc.WriteTo([]byte("x"), &net.UDPAddr{}); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("write after Close: %v", err)
+	}
+}
+
+func TestSplitWithoutMatchIsInner(t *testing.T) {
+	server := splitAddrEcho(t)
+	inner, divert := &splitListener{}, &splitListener{}
+	pc, err := Split(inner, divert, nil).ListenPacket(context.Background(), "udp4", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	if inner.opened() != 1 {
+		t.Fatalf("inner opened %d sockets, want its own at once", inner.opened())
+	}
+	if _, err := pc.WriteTo(append(divertPrefix, "x"...), server); err != nil || divert.opened() != 0 {
+		t.Fatalf("write: %v, divert opened %d sockets, want none", err, divert.opened())
 	}
 }
