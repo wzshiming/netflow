@@ -18,11 +18,12 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 )
 
-// The handler is built and tested with the netflow of the same tree, whose
-// internal packages it imports; those who require it get the netflow it
-// requires, or a later one. That netflow must be one without handler/quic,
-// which would hold the package too, and must have the internal packages as
-// the handler uses them: raise it when they change.
+// The handler is built and tested with the netflow of the same tree; those
+// who require it get the netflow it requires, or a later one. That netflow
+// must be one without handler/quic, which would hold the package too, and
+// with the packages addrport, datagram and idle, which were internal before.
+// The handler imports no internal package of netflow, which keeps no
+// compatibility across versions.
 replace (
 	github.com/wzshiming/netflow => ../..
 	github.com/wzshiming/netflow/defaultroute => ../../defaultroute

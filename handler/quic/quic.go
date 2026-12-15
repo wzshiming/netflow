@@ -29,10 +29,9 @@ import (
 	"github.com/wzshiming/sni/quicsni/quicid"
 
 	"github.com/wzshiming/netflow"
-	"github.com/wzshiming/netflow/internal/addrport"
-	"github.com/wzshiming/netflow/internal/datagram"
-	"github.com/wzshiming/netflow/internal/idle"
-	"github.com/wzshiming/netflow/internal/positive"
+	"github.com/wzshiming/netflow/addrport"
+	"github.com/wzshiming/netflow/datagram"
+	"github.com/wzshiming/netflow/idle"
 )
 
 var _ netflow.Handler = (*Handler)(nil)
@@ -134,13 +133,17 @@ func (h *Handler) ServeFlow(ctx context.Context, f netflow.Flow) {
 	defer conn.Close()
 	pc := net.PacketConn(conn)
 	client := addrport.Unmap(f.Client())
+	idleFor := h.IdleTimeout
+	if idleFor <= 0 {
+		idleFor = 60 * time.Second
+	}
 	s := &session{
 		h:          h,
 		ctx:        ctx,
 		conn:       pc,
 		client:     client,
 		clientAddr: net.UDPAddrFromAddrPort(client),
-		idleFor:    positive.Or(h.IdleTimeout, 60*time.Second),
+		idleFor:    idleFor,
 		maxTargets: cmp.Or(h.MaxTargets, 16),
 		joined:     make(map[netip.AddrPort]*member),
 	}

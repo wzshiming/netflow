@@ -4,7 +4,7 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/wzshiming/netflow/internal/addrport"
+	"github.com/wzshiming/netflow/addrport"
 )
 
 // Unmap returns addr with an IPv4-mapped IPv6 address as the IPv4 address it

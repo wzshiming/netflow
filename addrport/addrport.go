@@ -1,4 +1,4 @@
-// Package addrport provides what the packages share of handling a netip.AddrPort.
+// Package addrport reads and writes the address of a datagram as a netip.AddrPort, with IPv4-mapped IPv6 addresses as IPv4.
 package addrport
 
 import (

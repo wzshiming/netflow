@@ -7,7 +7,7 @@ import (
 	"net"
 	"testing"
 
-	"github.com/wzshiming/netflow/internal/datagram"
+	"github.com/wzshiming/netflow/datagram"
 )
 
 // testNet dials TCP and listens UDP on loopback, whatever address it is asked for, keeping the family.

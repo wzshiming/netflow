@@ -28,7 +28,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
-	"github.com/wzshiming/netflow/internal/idle"
+	"github.com/wzshiming/netflow/idle"
 	"github.com/wzshiming/netflow/internal/positive"
 )
 
