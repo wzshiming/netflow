@@ -194,11 +194,11 @@ func TestProxiedForgetsDialFailuresPastTheirRetry(t *testing.T) {
 	for _, failing := range []string{"192.0.2.2:53", "192.0.2.3:53"} {
 		proxiedWrite(t, conn, "x", proxiedAddrPort(failing))
 	}
-	session := conn.(*proxiedConn)
+	targets := conn.(*proxiedConn).targets
 	remembered := func() int {
-		session.mu.Lock()
-		defer session.mu.Unlock()
-		return len(session.failures)
+		targets.mu.Lock()
+		defer targets.mu.Unlock()
+		return len(targets.failures)
 	}
 	deadline := time.Now().Add(testWait)
 	for remembered() != 2 {
@@ -465,12 +465,12 @@ func TestProxiedFailedDialDropsTheDatagramsQueuedForIt(t *testing.T) {
 			proxiedWriteWithin(t, conn, "dropped", slow)
 			close(failing)
 			proxiedRefused(t, conn, slow, refused)
-			session := conn.(*proxiedConn)
-			session.mu.Lock()
-			failed := session.failures[slow.String()]
+			targets := conn.(*proxiedConn).targets
+			targets.mu.Lock()
+			failed := targets.failures[slow.String()]
 			failed.retry = time.Now()
-			session.failures[slow.String()] = failed
-			session.mu.Unlock()
+			targets.failures[slow.String()] = failed
+			targets.mu.Unlock()
 			proxiedWrite(t, conn, "after", slow)
 			if payload, _ := proxiedRead(t, conn); payload != "after" {
 				t.Fatalf("read %q first after the failed dial past its retry, want after: the datagrams queued for it are dropped", payload)
@@ -740,4 +740,37 @@ func proxiedUDPServer(t *testing.T, answer func(payload []byte, from net.Addr) [
 		}
 	}()
 	return conn.LocalAddr().(*net.UDPAddr)
+}
+
+func TestProxiedHoldsMaxTargetsDestinationsClosingAnIdlestForOneMore(t *testing.T) {
+	var mu sync.Mutex
+	conns := map[string]*proxiedPlainConn{}
+	dialer := &proxiedDialer{dial: func(address string) (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		conns[address] = proxiedNewPlainConn(nil)
+		return conns[address], nil
+	}}
+	conn := proxiedSession(t, dialer, ProxiedOptions{Symmetric: true, MaxTargets: 2})
+	first, second, third := proxiedAddrPort("192.0.2.1:53"), proxiedAddrPort("192.0.2.2:53"), proxiedAddrPort("192.0.2.3:53")
+	for _, to := range []*net.UDPAddr{first, second, first, third} {
+		proxiedWrite(t, conn, to.String(), to)
+		proxiedRead(t, conn)
+	}
+	mu.Lock()
+	idlest, kept := conns[second.String()], conns[first.String()]
+	mu.Unlock()
+	proxiedClosed(t, idlest)
+	select {
+	case <-kept.closed:
+		t.Fatalf("the conn of %v, sent to after %v, was closed in its place", first, second)
+	default:
+	}
+	proxiedWrite(t, conn, "again", second)
+	if payload, source := proxiedRead(t, conn); payload != "again" || source.String() != second.String() {
+		t.Fatalf("read %q from %v, want again from %v, dialled anew", payload, source, second)
+	}
+	if want := proxiedDials(first, second, second, third); !slices.Equal(dialer.recorded(), want) {
+		t.Fatalf("dials %+v, want %+v", dialer.recorded(), want)
+	}
 }

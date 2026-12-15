@@ -1,7 +1,7 @@
 package udp
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"net"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/datagram"
 	"github.com/wzshiming/netflow/internal/positive"
 )
 
@@ -30,6 +31,13 @@ type ProxiedOptions struct {
 	// dialled; more are dropped. If zero or negative, it is 64.
 	QueueSize int
 
+	// MaxTargets is how many destinations a socket that dials one conn per
+	// destination holds at once; a datagram to one more closes the conn of a
+	// destination whose last datagram, either way, is among the oldest, as
+	// that of [Handler] does. If zero, it is 256; if negative, there is no
+	// limit.
+	MaxTargets int
+
 	// FailTimeout is how long a failed dial is answered with its error
 	// instead of dialled again: that of the first dial for every destination
 	// until one dial succeeds, that of each destination after. If zero or
@@ -49,15 +57,17 @@ type ProxiedOptions struct {
 // that conn and receiving every reply it gets, from any source. Any other conn
 // reaches its destination alone: the socket then dials a conn per destination
 // at its first datagram, without delaying those to others, and holds the
-// datagrams sent to it while it dials, QueueSize at most, to send them in
-// order once it is dialled. A reply comes from the destination of its conn,
-// a [*net.UDPAddr] where it names an IP and port.
+// datagrams sent to it while it dials or sends, QueueSize at most, to send
+// them in order; more are dropped. A reply comes from the destination of its
+// conn, a [*net.UDPAddr] where it names an IP and port. It holds MaxTargets
+// destinations at most, closing the conn of one of the idlest for one more.
 //
 // A failed dial is answered with its error for FailTimeout: the first one by
 // every write, as the session is not yet decided, and after it the one of a
 // destination by the writes to that destination, the datagrams held for it
-// dropped. A conn that fails to read, or carries no datagram for IdleTimeout,
-// is closed and forgotten, and its destination's next datagram dials again.
+// dropped. A conn that fails to read or write, or carries no datagram for
+// IdleTimeout, is closed and forgotten, and its destination's next datagram
+// dials again.
 //
 // The ctx of each dial is the one of ListenPacket until the socket is closed,
 // which ends it, closes every conn and fails the reads and writes under way
@@ -70,18 +80,25 @@ func Proxied(dialer netflow.Dialer, opts ProxiedOptions) netflow.ListenPacketFun
 	return func(ctx context.Context, network, address string) (net.PacketConn, error) {
 		ctx, cancel := context.WithCancel(ctx)
 		conn := &proxiedConn{
-			ctx:         ctx,
-			cancel:      cancel,
-			dialer:      dialer,
-			retryAfter:  positive.Or(opts.FailTimeout, proxiedFailTimeout),
-			idleTimeout: positive.Or(opts.IdleTimeout, 60*time.Second),
-			queueLen:    positive.Or(opts.QueueSize, relayQueueLen),
-			remotes:     make(map[string]*proxiedRemote),
-			pending:     make(map[string]*[][]byte),
-			failures:    make(map[string]proxiedFailure),
-			decided:     make(chan struct{}),
-			replies:     make(chan proxiedReply),
-			done:        make(chan struct{}),
+			ctx:        ctx,
+			cancel:     cancel,
+			dialer:     dialer,
+			retryAfter: positive.Or(opts.FailTimeout, proxiedFailTimeout),
+			decided:    make(chan struct{}),
+			replies:    make(chan proxiedReply),
+			done:       make(chan struct{}),
+		}
+		conn.targets = &targetSet[string]{
+			ctx: ctx,
+			dial: func(ctx context.Context, destination string) (net.Conn, error) {
+				return dialer.DialContext(ctx, "udp", destination)
+			},
+			sourceOf:   proxiedSource,
+			reply:      conn.deliver,
+			idleFor:    positive.Or(opts.IdleTimeout, 60*time.Second),
+			queueLen:   positive.Or(opts.QueueSize, relayQueueLen),
+			maxTargets: cmp.Or(opts.MaxTargets, relayMaxTargets),
+			failFor:    conn.retryAfter,
 		}
 		if opts.Symmetric {
 			conn.started = true
@@ -94,27 +111,22 @@ func Proxied(dialer netflow.Dialer, opts ProxiedOptions) netflow.ListenPacketFun
 // proxiedFailTimeout is the default of ProxiedOptions.FailTimeout.
 const proxiedFailTimeout = time.Second
 
-// proxiedConn is one UDP session's socket of Proxied, dialing on the first datagram to a destination.
+// proxiedConn is one UDP session's socket of Proxied: full cone through its first conn, or else dialing a conn per destination, the targets of a targetSet keyed by the destination's String.
 type proxiedConn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	dialer netflow.Dialer
 	// dialMu keeps the datagrams of a session not yet decided from dialing at once.
-	dialMu      sync.Mutex
-	retryAfter  time.Duration
-	idleTimeout time.Duration
-	queueLen    int
+	dialMu     sync.Mutex
+	retryAfter time.Duration
+	targets    *targetSet[string]
 
-	mu      sync.Mutex
-	cone    net.PacketConn
-	remotes map[string]*proxiedRemote
-	// pending are the datagrams kept for each destination whose conn is being dialed.
-	pending map[string]*[][]byte
-	// failure is the last failed dial until one succeeds, failures then that of each destination.
-	failure  proxiedFailure
-	failures map[string]proxiedFailure
-	started  bool
-	closed   bool
+	mu   sync.Mutex
+	cone net.PacketConn
+	// failure is the failed first dial, answered until its retry; those of each destination after are in targets.
+	failure dialFailure
+	started bool
+	closed  bool
 
 	// decided is closed once it is known whether the session is full cone: at the first dial, or at once when symmetric.
 	decided chan struct{}
@@ -122,39 +134,22 @@ type proxiedConn struct {
 	done    chan struct{}
 }
 
-// proxiedRemote is the conn dialed for one destination.
-type proxiedRemote struct {
-	net.Conn
-	source net.Addr
-	// active is when it last carried a datagram, guarded by the session's mu.
-	active time.Time
-}
-
 // proxiedReply is a datagram a destination's conn received, and the destination it is from.
 type proxiedReply struct {
-	payload []byte
-	source  net.Addr
-}
-
-// proxiedFailure is a dial's error, answered instead of dialing until retry.
-type proxiedFailure struct {
-	err   error
-	retry time.Time
+	datagram.Queued
+	source net.Addr
 }
 
 func (c *proxiedConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	select {
 	case <-c.decided:
 	default:
-		cone, remote, err := c.openFirst(addr)
+		cone, err := c.openFirst(addr)
 		if err != nil {
 			return 0, err
 		}
 		if cone != nil {
 			return cone.WriteTo(p, addr)
-		}
-		if remote != nil {
-			return remote.Write(p)
 		}
 	}
 	if c.cone != nil {
@@ -166,11 +161,14 @@ func (c *proxiedConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 		}
 		return c.cone.WriteTo(p, addr)
 	}
-	return c.writeDestination(p, addr)
+	if err := c.targets.send(addr.String(), p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
-// openFirst dials the session's first conn, which decides whether it is full cone, unless another write already did.
-func (c *proxiedConn) openFirst(addr net.Addr) (net.PacketConn, *proxiedRemote, error) {
+// openFirst dials the session's first conn, which decides whether it is full cone, unless another write already did. It returns the conn of a full cone session; that of a destination it hands to targets.
+func (c *proxiedConn) openFirst(addr net.Addr) (net.PacketConn, error) {
 	c.dialMu.Lock()
 	defer c.dialMu.Unlock()
 	destination := addr.String()
@@ -179,13 +177,13 @@ func (c *proxiedConn) openFirst(addr net.Addr) (net.PacketConn, *proxiedRemote, 
 	started, closed, failed := c.started, c.closed, c.failure
 	c.mu.Unlock()
 	if closed {
-		return nil, nil, net.ErrClosed
+		return nil, net.ErrClosed
 	}
 	if started {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if now.Before(failed.retry) {
-		return nil, nil, failed.err
+		return nil, failed.err
 	}
 	conn, err := c.dialer.DialContext(c.ctx, "udp", destination)
 	c.mu.Lock()
@@ -195,11 +193,11 @@ func (c *proxiedConn) openFirst(addr net.Addr) (net.PacketConn, *proxiedRemote, 
 		if conn != nil {
 			conn.Close()
 		}
-		return nil, nil, net.ErrClosed
+		return nil, net.ErrClosed
 	}
 	if err != nil {
-		c.failure = proxiedFailure{err: err, retry: time.Now().Add(c.retryAfter)}
-		return nil, nil, err
+		c.failure = dialFailure{err: err, retry: time.Now().Add(c.retryAfter)}
+		return nil, err
 	}
 	c.started = true
 	defer close(c.decided)
@@ -207,128 +205,39 @@ func (c *proxiedConn) openFirst(addr net.Addr) (net.PacketConn, *proxiedRemote, 
 	if packet, ok := conn.(net.PacketConn); ok {
 		if _, connected := conn.(*net.UDPConn); !connected {
 			c.cone = packet
-			return packet, nil, nil
+			return packet, nil
 		}
 	}
-	found := &proxiedRemote{Conn: conn, source: addr, active: time.Now()}
-	c.remotes[destination] = found
-	go c.relay(destination, found)
-	return nil, found, nil
+	// Close, which closes targets, waits for c.mu, so targets is open.
+	c.targets.adopt(destination, conn)
+	return nil, nil
 }
 
-// writeDestination sends p over addr's conn, or queues it while that conn is dialed without waiting for the dial.
-func (c *proxiedConn) writeDestination(p []byte, addr net.Addr) (int, error) {
-	destination := addr.String()
-	now := time.Now()
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return 0, net.ErrClosed
-	}
-	c.expire(now)
-	if queue, dialing := c.pending[destination]; dialing {
-		if len(*queue) < c.queueLen {
-			*queue = append(*queue, bytes.Clone(p))
-		}
-		c.mu.Unlock()
-		return len(p), nil
-	}
-	if found := c.remotes[destination]; found != nil {
-		found.active = now
-		c.mu.Unlock()
-		return found.Write(p)
-	}
-	if failed := c.failures[destination]; now.Before(failed.retry) {
-		c.mu.Unlock()
-		return 0, failed.err
-	}
-	c.pending[destination] = &[][]byte{bytes.Clone(p)}
-	c.mu.Unlock()
-	go c.dial(destination, addr)
-	return len(p), nil
-}
-
-// dial opens destination's conn, then sends the datagrams queued for it in order before writes use it directly.
-func (c *proxiedConn) dial(destination string, addr net.Addr) {
-	conn, err := c.dialer.DialContext(c.ctx, "udp", destination)
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		if conn != nil {
-			conn.Close()
-		}
-		return
-	}
-	if err != nil {
-		delete(c.pending, destination)
-		c.failures[destination] = proxiedFailure{err: err, retry: time.Now().Add(c.retryAfter)}
-		c.mu.Unlock()
-		return
-	}
-	delete(c.failures, destination)
-	found := &proxiedRemote{Conn: conn, source: addr, active: time.Now()}
-	c.remotes[destination] = found
-	go c.relay(destination, found)
-	for {
-		queue := c.pending[destination]
-		queued := *queue
-		if len(queued) == 0 {
-			delete(c.pending, destination)
-			c.mu.Unlock()
-			return
-		}
-		*queue = nil
-		c.mu.Unlock()
-		for _, payload := range queued {
-			found.Write(payload)
-		}
-		c.mu.Lock()
-		if c.closed {
-			c.mu.Unlock()
-			return
-		}
+// deliver hands b, a datagram from source, to a ReadFrom, waiting for one until the socket is closed.
+func (c *proxiedConn) deliver(source net.Addr, b []byte) error {
+	reply := proxiedReply{Queued: datagram.Queue(b), source: source}
+	select {
+	case c.replies <- reply:
+		return nil
+	case <-c.done:
+		reply.Release()
+		return net.ErrClosed
 	}
 }
 
-// expire closes and forgets the destinations' conns that carried no datagram for the idle timeout, and the dial failures past their retry.
-func (c *proxiedConn) expire(now time.Time) {
-	for destination, r := range c.remotes {
-		if now.Sub(r.active) >= c.idleTimeout {
-			delete(c.remotes, destination)
-			r.Close()
-		}
+// proxiedSource is the address the replies of destination come from: a *net.UDPAddr where it names an IP and port, else destination as it is.
+func proxiedSource(destination string) net.Addr {
+	if addrPort, err := netip.ParseAddrPort(destination); err == nil {
+		return net.UDPAddrFromAddrPort(addrPort)
 	}
-	for destination, failed := range c.failures {
-		if !now.Before(failed.retry) {
-			delete(c.failures, destination)
-		}
-	}
+	return proxiedDestination(destination)
 }
 
-// relay passes r's replies to ReadFrom until r fails, then forgets r.
-func (c *proxiedConn) relay(destination string, r *proxiedRemote) {
-	buf := make([]byte, 65535)
-	for {
-		n, err := r.Read(buf)
-		if err != nil {
-			c.mu.Lock()
-			if c.remotes[destination] == r {
-				delete(c.remotes, destination)
-			}
-			c.mu.Unlock()
-			r.Close()
-			return
-		}
-		c.mu.Lock()
-		r.active = time.Now()
-		c.mu.Unlock()
-		select {
-		case c.replies <- proxiedReply{payload: bytes.Clone(buf[:n]), source: r.source}:
-		case <-c.done:
-			return
-		}
-	}
-}
+// proxiedDestination is a destination that names no IP and port.
+type proxiedDestination string
+
+func (d proxiedDestination) Network() string { return "udp" }
+func (d proxiedDestination) String() string  { return string(d) }
 
 func (c *proxiedConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	select {
@@ -342,7 +251,9 @@ func (c *proxiedConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	}
 	select {
 	case reply := <-c.replies:
-		return copy(p, reply.payload), udpAddrOf(reply.source), nil
+		n := copy(p, reply.Data)
+		reply.Release()
+		return n, reply.source, nil
 	case <-c.done:
 		return 0, nil, net.ErrClosed
 	}
@@ -365,20 +276,15 @@ func (c *proxiedConn) Close() error {
 	if c.closed {
 		return nil
 	}
-	// The session is closed before the dials' ctx ends, so a dial that ends with it sees the session closed.
+	// The session and its targets are closed before the dials' ctx ends, so a dial that ends with it sees them closed.
 	c.closed = true
+	c.targets.close()
 	c.cancel()
 	close(c.done)
-	var errs []error
 	if c.cone != nil {
-		errs = append(errs, c.cone.Close())
+		return c.cone.Close()
 	}
-	for _, r := range c.remotes {
-		errs = append(errs, r.Close())
-	}
-	c.remotes = nil
-	c.pending = nil
-	return errors.Join(errs...)
+	return nil
 }
 
 func (c *proxiedConn) LocalAddr() net.Addr {
