@@ -18,9 +18,9 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/capture"
+	"github.com/wzshiming/netflow/datagram"
 	"github.com/wzshiming/netflow/flowtest"
 	"github.com/wzshiming/netflow/handler/tcp"
-	"github.com/wzshiming/netflow/internal/datagram"
 )
 
 const testWait = 10 * time.Second

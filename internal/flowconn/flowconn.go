@@ -11,7 +11,7 @@ import (
 	"net/netip"
 
 	"github.com/wzshiming/netflow"
-	"github.com/wzshiming/netflow/internal/addrport"
+	"github.com/wzshiming/netflow/addrport"
 	"github.com/wzshiming/netflow/internal/connwrap"
 )
 

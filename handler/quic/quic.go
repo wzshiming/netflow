@@ -29,9 +29,9 @@ import (
 	"github.com/wzshiming/sni/quicsni/quicid"
 
 	"github.com/wzshiming/netflow"
-	"github.com/wzshiming/netflow/handler/quic/internal/addrport"
-	"github.com/wzshiming/netflow/handler/quic/internal/datagram"
-	"github.com/wzshiming/netflow/handler/quic/internal/idle"
+	"github.com/wzshiming/netflow/addrport"
+	"github.com/wzshiming/netflow/datagram"
+	"github.com/wzshiming/netflow/idle"
 )
 
 var _ netflow.Handler = (*Handler)(nil)

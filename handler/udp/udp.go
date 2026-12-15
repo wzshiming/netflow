@@ -22,11 +22,11 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
-	"github.com/wzshiming/netflow/internal/addrport"
+	"github.com/wzshiming/netflow/addrport"
+	"github.com/wzshiming/netflow/datagram"
+	"github.com/wzshiming/netflow/idle"
 	"github.com/wzshiming/netflow/internal/connwrap"
-	"github.com/wzshiming/netflow/internal/datagram"
 	"github.com/wzshiming/netflow/internal/evict"
-	"github.com/wzshiming/netflow/internal/idle"
 	"github.com/wzshiming/netflow/internal/positive"
 )
 

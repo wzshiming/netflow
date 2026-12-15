@@ -61,9 +61,9 @@ import (
 	"github.com/wzshiming/sni/tlssni"
 
 	"github.com/wzshiming/netflow"
-	"github.com/wzshiming/netflow/internal/addrport"
+	"github.com/wzshiming/netflow/addrport"
+	"github.com/wzshiming/netflow/datagram"
 	"github.com/wzshiming/netflow/internal/connwrap"
-	"github.com/wzshiming/netflow/internal/datagram"
 	"github.com/wzshiming/netflow/internal/deadline"
 	"github.com/wzshiming/netflow/internal/flowconn"
 	"github.com/wzshiming/netflow/internal/positive"
