@@ -93,7 +93,8 @@ type Handler struct {
 	//     TLSConfig.
 	//
 	// A server that cannot be named so, as one of another scheme, fails every
-	// query sent to it.
+	// query sent to it. [ParseUpstream] parses a name, and [Upstream.String]
+	// makes one.
 	//
 	// A query goes to the first of them, and on to the next when one fails:
 	// when it cannot be dialled, does not answer within its share of

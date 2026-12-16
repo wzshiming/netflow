@@ -18,15 +18,35 @@ import (
 // errDown fails the messages a failed upstream conn left unanswered.
 var errDown = errors.New("dns: upstream conn failed")
 
-// upstream is a server of Upstreams as a Handler asks it.
-type upstream struct {
-	// network is "tcp" or "udp", which DialContext dials address with.
-	network string
-	// address is the host:port of the server.
-	address string
-	// tls tells that the server is asked over TLS, its certificate verified for serverName.
-	tls        bool
-	serverName string
+// An Upstream is a DNS server as a [Handler] asks it, one of its Upstreams,
+// which [ParseUpstream] parses and [Upstream.String] names.
+type Upstream struct {
+	// Network is "tcp" or "udp", which the Handler dials Address with.
+	Network string
+	// Address is the host:port of the server.
+	Address string
+	// TLS tells that the server is asked over TLS, its certificate verified
+	// for ServerName.
+	TLS        bool
+	ServerName string
+}
+
+// String returns the name of u as Upstreams takes it, which [ParseUpstream]
+// parses back to u: its host:port alone for one asked over TCP, a udp:// URL
+// for one asked over UDP, and a tls:// URL for one asked over TLS, with the
+// sni of its ServerName unless that is the host of Address.
+func (u Upstream) String() string {
+	switch {
+	case u.TLS:
+		name := "tls://" + u.Address
+		if host, _, err := net.SplitHostPort(u.Address); err != nil || host != u.ServerName {
+			name += "?" + url.Values{"sni": {u.ServerName}}.Encode()
+		}
+		return name
+	case u.Network == "udp":
+		return "udp://" + u.Address
+	}
+	return u.Address
 }
 
 // Default ports of the upstreams named without one.
@@ -35,50 +55,51 @@ const (
 	portDNSTLS = "853"
 )
 
-// parseUpstream parses name, a server of Upstreams: a host:port asked over TCP, or a URL whose scheme tells how it is
-// asked, see Handler.Upstreams.
-func parseUpstream(name string) (upstream, error) {
+// ParseUpstream parses name, a server of [Handler.Upstreams]: a host:port
+// asked over TCP, or a URL whose scheme tells how it is asked, with the
+// default port of the scheme if it gives none.
+func ParseUpstream(name string) (Upstream, error) {
 	if !strings.Contains(name, "://") {
-		return upstream{network: "tcp", address: name}, nil
+		return Upstream{Network: "tcp", Address: name}, nil
 	}
 	u, err := url.Parse(name)
 	if err != nil {
-		return upstream{}, fmt.Errorf("dns: upstream %q: %w", name, err)
+		return Upstream{}, fmt.Errorf("dns: upstream %q: %w", name, err)
 	}
 	if u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.Fragment != "" {
-		return upstream{}, fmt.Errorf("dns: upstream %q: want scheme://host[:port]", name)
+		return Upstream{}, fmt.Errorf("dns: upstream %q: want scheme://host[:port]", name)
 	}
 	query := u.Query()
-	var up upstream
+	var up Upstream
 	port := portDNS
 	switch u.Scheme {
 	case "udp", "tcp":
-		up.network = u.Scheme
+		up.Network = u.Scheme
 		if len(query) != 0 {
-			return upstream{}, fmt.Errorf("dns: upstream %q: %s takes no query", name, u.Scheme)
+			return Upstream{}, fmt.Errorf("dns: upstream %q: %s takes no query", name, u.Scheme)
 		}
 	case "tls":
-		up.network, up.tls, port = "tcp", true, portDNSTLS
-		up.serverName = query.Get("sni")
+		up.Network, up.TLS, port = "tcp", true, portDNSTLS
+		up.ServerName = query.Get("sni")
 		if query.Del("sni"); len(query) != 0 {
-			return upstream{}, fmt.Errorf("dns: upstream %q: tls takes sni alone", name)
+			return Upstream{}, fmt.Errorf("dns: upstream %q: tls takes sni alone", name)
 		}
 	default:
-		return upstream{}, fmt.Errorf("dns: upstream %q: unknown scheme %q, want udp, tcp or tls", name, u.Scheme)
+		return Upstream{}, fmt.Errorf("dns: upstream %q: unknown scheme %q, want udp, tcp or tls", name, u.Scheme)
 	}
 	if u.Port() != "" {
 		port = u.Port()
 	}
-	up.address = net.JoinHostPort(u.Hostname(), port)
-	if up.tls && up.serverName == "" {
-		up.serverName = u.Hostname()
+	up.Address = net.JoinHostPort(u.Hostname(), port)
+	if up.TLS && up.ServerName == "" {
+		up.ServerName = u.Hostname()
 	}
 	return up, nil
 }
 
 // link is the conn to one upstream, which every flow sends its messages on, each under an ID of its own there, and its dial before.
 type link struct {
-	up upstream
+	up Upstream
 	// ctx carries the values of the dial and ends with the link; cancel ends it, and with it the dial and the conn.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -98,7 +119,7 @@ type link struct {
 }
 
 // datagram reports whether l carries each message in a datagram of its own, unframed, as DNS over UDP does.
-func (l *link) datagram() bool { return l.up.network == "udp" }
+func (l *link) datagram() bool { return l.up.Network == "udp" }
 
 // udpResend is how long a query over UDP awaits its reply before it is sent again, the wait doubling after each send:
 // a datagram, unlike a stream, is lost without either end knowing.
@@ -117,7 +138,7 @@ func (h *Handler) exchange(ctx context.Context, address string, query []byte) ([
 			if l.datagram() && reply[2]&0x02 != 0 {
 				// The TCP conn of the server is the one of its host:port, as Upstreams names a server over TCP; should
 				// it fail, the truncated reply still tells the client something.
-				if full, err := h.exchange(ctx, l.up.address, query); err == nil {
+				if full, err := h.exchange(ctx, l.up.Address, query); err == nil {
 					return full, nil
 				}
 			}
@@ -135,7 +156,7 @@ func (h *Handler) connect(ctx context.Context, address string) (*link, error) {
 	h.mu.Lock()
 	l := h.links[address]
 	if l == nil {
-		up, err := parseUpstream(address)
+		up, err := ParseUpstream(address)
 		if err != nil {
 			h.mu.Unlock()
 			return nil, err
@@ -220,7 +241,7 @@ func (h *Handler) run(address string, l *link) {
 }
 
 // dial dials the conn to up, over TLS with its handshake done, on a goroutine of its own, so that neither the bound of IdleTimeout nor the end of ctx waits for a dialer that ignores its ctx; a conn that comes too late is closed.
-func (h *Handler) dial(ctx context.Context, up upstream) (net.Conn, error) {
+func (h *Handler) dial(ctx context.Context, up Upstream) (net.Conn, error) {
 	bounded, cancel := context.WithCancel(ctx)
 	defer cancel()
 	bound := time.AfterFunc(h.idle(), cancel)
@@ -233,13 +254,13 @@ func (h *Handler) dial(ctx context.Context, up upstream) (net.Conn, error) {
 	done := make(chan result)
 	go func() {
 		// The conn keeps ctx, which a dialer may bind it to; only the wait for it is bounded.
-		conn, err := dial(ctx, up.network, up.address)
-		if err == nil && up.tls {
-			tlsConn := tls.Client(conn, h.tlsConfig(up.serverName))
+		conn, err := dial(ctx, up.Network, up.Address)
+		if err == nil && up.TLS {
+			tlsConn := tls.Client(conn, h.tlsConfig(up.ServerName))
 			// The bound ends a handshake the server leaves hanging.
 			if err = tlsConn.HandshakeContext(bounded); err != nil {
 				conn.Close()
-				err = fmt.Errorf("dns: tls to %s: %w", up.address, err)
+				err = fmt.Errorf("dns: tls to %s: %w", up.Address, err)
 			} else {
 				conn = tlsConn
 			}

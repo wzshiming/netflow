@@ -22,20 +22,23 @@ import (
 func TestParseUpstream(t *testing.T) {
 	for _, test := range []struct {
 		name string
-		want upstream
+		want Upstream
 	}{
-		{"10.0.0.53:53", upstream{network: "tcp", address: "10.0.0.53:53"}},
-		{"tcp://10.0.0.53", upstream{network: "tcp", address: "10.0.0.53:53"}},
-		{"udp://10.0.0.53", upstream{network: "udp", address: "10.0.0.53:53"}},
-		{"udp://10.0.0.53:5353", upstream{network: "udp", address: "10.0.0.53:5353"}},
-		{"udp://[2001:db8::53]", upstream{network: "udp", address: "[2001:db8::53]:53"}},
-		{"tls://dns.example", upstream{network: "tcp", address: "dns.example:853", tls: true, serverName: "dns.example"}},
-		{"tls://10.0.0.53:8853?sni=dns.example", upstream{network: "tcp", address: "10.0.0.53:8853", tls: true, serverName: "dns.example"}},
-		{"tls://10.0.0.53/", upstream{network: "tcp", address: "10.0.0.53:853", tls: true, serverName: "10.0.0.53"}},
+		{"10.0.0.53:53", Upstream{Network: "tcp", Address: "10.0.0.53:53"}},
+		{"tcp://10.0.0.53", Upstream{Network: "tcp", Address: "10.0.0.53:53"}},
+		{"udp://10.0.0.53", Upstream{Network: "udp", Address: "10.0.0.53:53"}},
+		{"udp://10.0.0.53:5353", Upstream{Network: "udp", Address: "10.0.0.53:5353"}},
+		{"udp://[2001:db8::53]", Upstream{Network: "udp", Address: "[2001:db8::53]:53"}},
+		{"tls://dns.example", Upstream{Network: "tcp", Address: "dns.example:853", TLS: true, ServerName: "dns.example"}},
+		{"tls://10.0.0.53:8853?sni=dns.example", Upstream{Network: "tcp", Address: "10.0.0.53:8853", TLS: true, ServerName: "dns.example"}},
+		{"tls://10.0.0.53/", Upstream{Network: "tcp", Address: "10.0.0.53:853", TLS: true, ServerName: "10.0.0.53"}},
 	} {
-		got, err := parseUpstream(test.name)
+		got, err := ParseUpstream(test.name)
 		if err != nil || got != test.want {
-			t.Errorf("parseUpstream(%q) = %+v, %v; want %+v", test.name, got, err, test.want)
+			t.Errorf("ParseUpstream(%q) = %+v, %v; want %+v", test.name, got, err, test.want)
+		}
+		if again, err := ParseUpstream(got.String()); err != nil || again != got {
+			t.Errorf("ParseUpstream(%q) = %+v, %v; want %+v back from its String", got.String(), again, err, got)
 		}
 	}
 	for _, name := range []string{
@@ -49,8 +52,27 @@ func TestParseUpstream(t *testing.T) {
 		"udp://10.0.0.53#x",
 		"udp://%zz",
 	} {
-		if got, err := parseUpstream(name); err == nil {
-			t.Errorf("parseUpstream(%q) = %+v, want an error", name, got)
+		if got, err := ParseUpstream(name); err == nil {
+			t.Errorf("ParseUpstream(%q) = %+v, want an error", name, got)
+		}
+	}
+}
+
+func TestUpstreamString(t *testing.T) {
+	for _, test := range []struct {
+		up   Upstream
+		want string
+	}{
+		{Upstream{Network: "tcp", Address: "10.0.0.53:53"}, "10.0.0.53:53"},
+		{Upstream{Network: "udp", Address: "[2001:db8::53]:5353"}, "udp://[2001:db8::53]:5353"},
+		{Upstream{Network: "tcp", Address: "dns.example:853", TLS: true, ServerName: "dns.example"}, "tls://dns.example:853"},
+		{Upstream{Network: "tcp", Address: "10.0.0.53:853", TLS: true, ServerName: "dns.example"}, "tls://10.0.0.53:853?sni=dns.example"},
+	} {
+		if got := test.up.String(); got != test.want {
+			t.Errorf("%+v.String() = %q, want %q", test.up, got, test.want)
+		}
+		if back, err := ParseUpstream(test.want); err != nil || back != test.up {
+			t.Errorf("ParseUpstream(%q) = %+v, %v; want %+v", test.want, back, err, test.up)
 		}
 	}
 }
