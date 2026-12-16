@@ -9,8 +9,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -251,14 +253,18 @@ func TestAsksUpstreamOverUDPFromSocketOfListenPacket(t *testing.T) {
 	dialer := &testDialer{}
 	var mu sync.Mutex
 	var listens []string
+	address := packet.LocalAddr().String()
 	listen := func(ctx context.Context, network, address string) (net.PacketConn, error) {
+		up, ok := UpstreamOf(ctx)
 		mu.Lock()
 		listens = append(listens, network+" "+address)
 		mu.Unlock()
+		if want := (Upstream{Network: "udp", Address: packet.LocalAddr().String()}); !ok || up != want {
+			t.Errorf("UpstreamOf the ctx of ListenPacket = %+v, %v; want %+v", up, ok, want)
+		}
 		var config net.ListenConfig
 		return config.ListenPacket(ctx, network, address)
 	}
-	address := packet.LocalAddr().String()
 	h := &Handler{DialContext: dialer.DialContext, ListenPacket: listen, Upstreams: []string{"udp://" + address}, CacheSize: -1}
 	s := testServeUDP(t, h, testClient)
 	for _, id := range []uint16{0x1234, 0x4321} {
@@ -274,6 +280,74 @@ func TestAsksUpstreamOverUDPFromSocketOfListenPacket(t *testing.T) {
 	}
 	if got := server.datagrams(); got != 2 {
 		t.Errorf("the server got %d datagrams, want 2", got)
+	}
+}
+
+// A server ListenPacket has no socket for, as it says with errors.ErrUnsupported, is dialled with DialContext; a
+// ListenPacket that fails otherwise fails the server without a dial.
+func TestDialsUDPUpstreamThatListenPacketHasNoSocketFor(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		err      error
+		answered bool
+	}{
+		{"unsupported", fmt.Errorf("no socket: %w", errors.ErrUnsupported), true},
+		{"failed", errors.New("tt: listen failed"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			packet, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			testServeDNSOverUDP(t, packet, 0, false)
+			dialer := &testDialer{}
+			address := packet.LocalAddr().String()
+			listen := func(context.Context, string, string) (net.PacketConn, error) { return nil, test.err }
+			h := &Handler{DialContext: dialer.DialContext, ListenPacket: listen, Upstreams: []string{"udp://" + address}, CacheSize: -1}
+			m := testServeUDP(t, h, testClient).ask(t, testAsk(t, "example.com.").query, testServer)
+			dials := dialer.dials()
+			if test.answered {
+				testExpectAnswered(t, m, 0x1234, "example.com.", 1)
+				if len(dials) != 1 || dials[0] != "udp "+address {
+					t.Errorf("dials = %q, want the one of udp %s", dials, address)
+				}
+				return
+			}
+			testExpectFailed(t, m, 0x1234, "example.com.", dnsmessage.RCodeServerFailure)
+			if len(dials) != 0 {
+				t.Errorf("dials = %q, want none after ListenPacket failed", dials)
+			}
+		})
+	}
+}
+
+// The ctx of a dial carries the server dialled, as UpstreamOf returns it.
+func TestDialContextIsToldItsUpstream(t *testing.T) {
+	var got []Upstream
+	var mu sync.Mutex
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		up, ok := UpstreamOf(ctx)
+		if !ok {
+			t.Errorf("the ctx of the dial of %s %s carries no Upstream", network, address)
+		}
+		mu.Lock()
+		got = append(got, up)
+		mu.Unlock()
+		return nil, errors.New("tt: refused")
+	}
+	h := &Handler{DialContext: dial, Upstreams: []string{"10.0.0.53:53", "tls://10.0.0.54?sni=dns.example"}, CacheSize: -1}
+	testServeUDP(t, h, testClient).ask(t, testAsk(t, "example.com.").query, testServer)
+	want := []Upstream{
+		{Network: "tcp", Address: "10.0.0.53:53"},
+		{Network: "tcp", Address: "10.0.0.54:853", TLS: true, ServerName: "dns.example"},
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Errorf("dials were told %+v, want %+v", got, want)
+	}
+	if _, ok := UpstreamOf(context.Background()); ok {
+		t.Error("UpstreamOf a ctx of no dial reports an Upstream")
 	}
 }
 
