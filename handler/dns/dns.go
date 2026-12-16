@@ -75,8 +75,9 @@ type Handler struct {
 	// for those of Upstreams asked over UDP, whose conn is to carry each
 	// Write in a datagram of its own and return one per Read, as a conn
 	// [net.Dialer] dials does. Its ctx carries the client of the flow the
-	// dial is for, as [netflow.ClientAddr] returns it. If nil, they are
-	// dialled with the zero [net.Dialer].
+	// dial is for, as [netflow.ClientAddr] returns it, and the server dialled,
+	// as [UpstreamOf] returns it. If nil, they are dialled with the zero
+	// [net.Dialer].
 	DialContext netflow.DialFunc
 
 	// ListenPacket, if not nil, opens the sockets that the servers of
@@ -85,8 +86,10 @@ type Handler struct {
 	// each such server, of which only the datagrams from that server are
 	// read. It is for a path whose UDP is a socket rather than a conn, as the
 	// ListenPacket of a [netflow.PacketListener]. Its ctx carries the client
-	// as that of DialContext does. A server named by its host name is still
-	// dialled with DialContext.
+	// as that of DialContext does, and the server the socket is for, as
+	// [UpstreamOf] returns it. A server named by its host name is still
+	// dialled with DialContext, and so is one that ListenPacket fails with an
+	// error that wraps [errors.ErrUnsupported], as one it has no socket for.
 	ListenPacket netflow.ListenPacketFunc
 
 	// Upstreams, if not empty, are the DNS servers mirrored, as one, for

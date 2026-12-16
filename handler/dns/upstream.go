@@ -286,15 +286,30 @@ func (h *Handler) dial(ctx context.Context, up Upstream) (net.Conn, error) {
 	}
 }
 
-// open opens the conn to up, a socket of ListenPacket for a server over UDP named by its IP address if there is
-// ListenPacket, a conn of DialContext otherwise.
+// open opens the conn to up, with a ctx that carries up: a socket of ListenPacket for a server over UDP named by its IP
+// address if there is ListenPacket and it has one for the server, a conn of DialContext otherwise.
 func (h *Handler) open(ctx context.Context, up Upstream) (net.Conn, error) {
+	ctx = context.WithValue(ctx, upstreamKey{}, up)
 	if up.Network == "udp" && h.ListenPacket != nil {
 		if server, err := netip.ParseAddrPort(up.Address); err == nil {
-			return listenPeer(ctx, h.ListenPacket, addrport.Unmap(server))
+			conn, err := listenPeer(ctx, h.ListenPacket, addrport.Unmap(server))
+			if !errors.Is(err, errors.ErrUnsupported) {
+				return conn, err
+			}
 		}
 	}
 	return connwrap.DialOrZero(h.DialContext)(ctx, up.Network, up.Address)
+}
+
+type upstreamKey struct{}
+
+// UpstreamOf returns the server that a [Handler] dials, or opens a socket of
+// its ListenPacket for, with ctx, and whether ctx carries one: a dial or a
+// listen that serves several servers can tell them apart by it, as to reach
+// some of them by another path than the rest.
+func UpstreamOf(ctx context.Context) (Upstream, bool) {
+	up, ok := ctx.Value(upstreamKey{}).(Upstream)
+	return up, ok
 }
 
 // tlsConfig is the configuration of a TLS conn to a server whose certificate is verified for serverName: TLSConfig, or
