@@ -39,7 +39,7 @@ type Handler struct {
 	// OfPort returns the rule of the rules of m that takes t, a flow whose target is not known, only the port it was sent to, a capture or a reject rule, and whether one does, unless t is to be sniffed first, which sniff reports, as Matcher.Find does; it is asked again once t is sniffed.
 	// nil takes no rule for such a flow.
 	OfPort func(m *Matcher, t Traffic) (r Rule, ok, sniff bool)
-	// IsLocal reports whether an address is one of the machine, which a rule of @local matches; nil takes the addresses of the interfaces of the machine, listed at most once a second.
+	// IsLocal reports whether an address is one of the machine, which a rule of @local matches; nil takes IsMachineAddr.
 	IsLocal func(netip.Addr) bool
 
 	sniffOnce sync.Once
@@ -150,7 +150,7 @@ func (h *Handler) traffic(m *Matcher, f netflow.Flow) (Traffic, bool) {
 	if m.Local() {
 		isLocal := h.IsLocal
 		if isLocal == nil {
-			isLocal = machineAddrs.contains
+			isLocal = IsMachineAddr
 		}
 		t.Local = isLocal(t.Dst.Addr())
 	}
@@ -171,6 +171,15 @@ func (h *Handler) ruleOf(m *Matcher, t Traffic, known bool) (r Rule, ok, sniff b
 		return Rule{}, false, sniff
 	}
 	return r, true, false
+}
+
+// IsMachineAddr reports whether addr, unmapped, is an address of one of the
+// interfaces of the machine, as Traffic.Local tells it to a rule of @local
+// when Handler.IsLocal is nil. The addresses are listed at most once a second,
+// however often it is asked, so that a program deciding many flows by them can
+// ask it for each.
+func IsMachineAddr(addr netip.Addr) bool {
+	return machineAddrs.contains(addr)
 }
 
 // machineAddrs are the addresses of the machine, which a rule of @local matches.

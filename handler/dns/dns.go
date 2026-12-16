@@ -79,6 +79,16 @@ type Handler struct {
 	// dialled with the zero [net.Dialer].
 	DialContext netflow.DialFunc
 
+	// ListenPacket, if not nil, opens the sockets that the servers of
+	// Upstreams asked over UDP and named by their IP address are asked from,
+	// in place of DialContext: one of network "udp4" or "udp6" at ":0" for
+	// each such server, of which only the datagrams from that server are
+	// read. It is for a path whose UDP is a socket rather than a conn, as the
+	// ListenPacket of a [netflow.PacketListener]. Its ctx carries the client
+	// as that of DialContext does. A server named by its host name is still
+	// dialled with DialContext.
+	ListenPacket netflow.ListenPacketFunc
+
 	// Upstreams, if not empty, are the DNS servers mirrored, as one, for
 	// every query, whichever server the client addressed; replies still come
 	// back from that server. If empty, each addressed server is mirrored.
@@ -93,7 +103,8 @@ type Handler struct {
 	//     TLSConfig.
 	//
 	// A server that cannot be named so, as one of another scheme, fails every
-	// query sent to it.
+	// query sent to it. [ParseUpstream] parses a name, and [Upstream.String]
+	// makes one.
 	//
 	// A query goes to the first of them, and on to the next when one fails:
 	// when it cannot be dialled, does not answer within its share of
@@ -413,5 +424,27 @@ func writeFrame(w io.Writer, message []byte) error {
 
 // frame returns a copy of message, of at most 65535 bytes, prefixed with its 2-byte big-endian length, as a stream carries it.
 func frame(message []byte) []byte {
-	return append(binary.BigEndian.AppendUint16(make([]byte, 0, 2+len(message)), uint16(len(message))), message...)
+	return AppendFrame(make([]byte, 0, 2+len(message)), message)
+}
+
+// AppendFrame appends message, a DNS message of at most 65535 bytes, to dst
+// as DNS over TCP carries it, after its length in two big-endian bytes (RFC
+// 1035 section 4.2.2), and returns the extended buffer.
+func AppendFrame(dst, message []byte) []byte {
+	return append(binary.BigEndian.AppendUint16(dst, uint16(len(message))), message...)
+}
+
+// CutFrame cuts the first message framed as [AppendFrame] frames it off b,
+// returning it and the bytes after it, both slices of b. ok is false, and rest
+// is b, while b does not hold a whole frame yet: a program that reads a stream
+// in pieces appends the next piece to rest and cuts again.
+func CutFrame(b []byte) (message, rest []byte, ok bool) {
+	if len(b) < 2 {
+		return nil, b, false
+	}
+	size := int(binary.BigEndian.Uint16(b))
+	if len(b) < 2+size {
+		return nil, b, false
+	}
+	return b[2 : 2+size], b[2+size:], true
 }

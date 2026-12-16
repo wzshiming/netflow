@@ -163,6 +163,45 @@ func TestWithoutLeavesReplyWithNoneAlone(t *testing.T) {
 	}
 }
 
+func TestWithoutAAndWithoutAAAATakeOneFamilyOutOfAReply(t *testing.T) {
+	asked := testAsk(t, "example.com.", testOfType(dnsmessage.TypeHTTPS))
+	var q dnsmessage.Message
+	if err := q.Unpack(asked.query); err != nil {
+		t.Fatal(err)
+	}
+	reply := dnsmessage.Message{Header: dnsmessage.Header{ID: q.ID, Response: true}, Questions: q.Questions}
+	name := "example.com."
+	reply.Answers = append(reply.Answers,
+		testRecord(name, 60, &dnsmessage.AResource{A: [4]byte{192, 0, 2, 2}}), testRRSIG(name, dnsmessage.TypeA),
+		testRecord(name, 60, &dnsmessage.AAAAResource{AAAA: [16]byte{0x20, 0x01, 0x0d, 0xb8, 15: 2}}), testRRSIG(name, dnsmessage.TypeAAAA),
+		testHTTPS(name))
+	packed, err := reply.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name    string
+		without func([]byte) []byte
+		out     family
+		kept    family
+	}{
+		{"WithoutA", WithoutA, ipv4, ipv6},
+		{"WithoutAAAA", WithoutAAAA, ipv6, ipv4},
+	} {
+		var m dnsmessage.Message
+		if err := m.Unpack(test.without(packed)); err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		testExpectNo(t, m, test.out)
+		if len(m.Answers) != 3 {
+			t.Errorf("%s: answers = %s, want the %v record, its RRSIG and the HTTPS record", test.name, testRender(m), test.kept.typ)
+		}
+		if _, ok := m.Answers[2].Body.(*dnsmessage.HTTPSResource).GetParam(test.kept.hint); !ok {
+			t.Errorf("%s: HTTPS record = %s, want its %v kept", test.name, testRender(m), test.kept.hint)
+		}
+	}
+}
+
 // testExpectNo fails t unless m holds no address of f: no record of its type, no RRSIG covering one and no hint of it.
 func testExpectNo(t *testing.T, m dnsmessage.Message, f family) {
 	t.Helper()

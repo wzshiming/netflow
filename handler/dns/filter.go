@@ -44,6 +44,25 @@ func FilterAAAA(when func(ctx context.Context, q *Query) bool) Middleware {
 	return filterFamily(when, ipv6)
 }
 
+// WithoutA returns reply, a DNS message, with no IPv4 address in it, as
+// [FilterA] passes the replies on: without its A records and the RRSIG
+// records covering them, in every section, and without the ipv4hint
+// parameter of its SVCB and HTTPS records. It returns reply itself when there
+// is nothing to take out, or when it does not parse.
+//
+// It is for a reply that does not come through a [Handler], as one a client
+// gets over a path that [FilterA] does not stand on.
+func WithoutA(reply []byte) []byte {
+	return without(reply, ipv4)
+}
+
+// WithoutAAAA returns reply with no IPv6 address in it, as [WithoutA] does
+// for IPv4: without its AAAA records, the RRSIG records covering them and the
+// ipv6hint parameter of its SVCB and HTTPS records.
+func WithoutAAAA(reply []byte) []byte {
+	return without(reply, ipv6)
+}
+
 // family is what tells the addresses of one IP family in DNS: the type of their records and the SVCB parameter of their hints.
 type family struct {
 	typ  dnsmessage.Type

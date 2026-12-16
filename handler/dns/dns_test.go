@@ -937,3 +937,26 @@ func TestClosesUDPFlowWhoseConnIsNoPacketConn(t *testing.T) {
 		t.Fatal("wrote to the conn of a udp flow that is no net.PacketConn after ServeFlow returned, want it closed")
 	}
 }
+
+func TestCutFrameCutsWhatAppendFrameAppends(t *testing.T) {
+	stream := AppendFrame(AppendFrame(nil, []byte("first")), []byte("second"))
+	for i := range len(stream) {
+		if message, rest, ok := CutFrame(stream[:i]); ok && i < 2+len("first") {
+			t.Fatalf("CutFrame(%q) = %q, %q, true; want no whole frame yet", stream[:i], message, rest)
+		}
+	}
+	message, rest, ok := CutFrame(stream)
+	if !ok || string(message) != "first" {
+		t.Fatalf("CutFrame = %q, %q, %v; want the first message", message, rest, ok)
+	}
+	message, rest, ok = CutFrame(rest)
+	if !ok || string(message) != "second" || len(rest) != 0 {
+		t.Fatalf("CutFrame = %q, %q, %v; want the second message and nothing after it", message, rest, ok)
+	}
+	if message, rest, ok := CutFrame(AppendFrame(nil, nil)); !ok || len(message) != 0 || len(rest) != 0 {
+		t.Fatalf("CutFrame of an empty message = %q, %q, %v; want it cut", message, rest, ok)
+	}
+	if _, rest, ok := CutFrame([]byte{0, 9, 1}); ok || len(rest) != 3 {
+		t.Fatalf("CutFrame of a partial frame = %q, %v; want it back whole", rest, ok)
+	}
+}

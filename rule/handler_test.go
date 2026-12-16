@@ -311,3 +311,22 @@ func BenchmarkLocalAddrs(b *testing.B) {
 		machineAddrs.contains(addr)
 	}
 }
+
+func TestIsMachineAddrTellsTheAddressesOfTheInterfaces(t *testing.T) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil || len(addrs) == 0 {
+		t.Skipf("the interfaces of the machine cannot be listed: %v", err)
+	}
+	for _, a := range addrs {
+		p, err := netip.ParsePrefix(a.String())
+		if err != nil {
+			continue
+		}
+		if !IsMachineAddr(p.Addr()) {
+			t.Errorf("IsMachineAddr(%v) = false, want true for an address of an interface", p.Addr())
+		}
+	}
+	if IsMachineAddr(netip.MustParseAddr("192.0.2.254")) {
+		t.Error("IsMachineAddr(192.0.2.254) = true, want false for a documentation address")
+	}
+}
