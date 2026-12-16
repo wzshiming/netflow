@@ -1,8 +1,9 @@
 // Package dns provides a [netflow.Handler] that is a mirror DNS server: it
 // answers the DNS queries of the flows it serves, over UDP and over TCP, with
 // what the upstream DNS server answers. It asks the upstream over TCP, so that
-// DNS keeps working through a proxy that only carries TCP, and keeps the
-// replies to answer later queries itself, also while the upstream is down.
+// DNS keeps working through a proxy that only carries TCP, unless told to ask
+// it over UDP or TLS, and keeps the replies to answer later queries itself,
+// also while the upstream is down.
 //
 // How it answers can be customised with a chain of [Middleware], each of which
 // may answer a query itself, change it, as to ask other servers, or change the
@@ -20,6 +21,7 @@ package dns
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"io"
 	"net"
@@ -37,8 +39,9 @@ var _ netflow.Handler = (*Handler)(nil)
 // A Handler serves a UDP session or a TCP connection as a DNS server that
 // mirrors its upstream: every DNS query a client sends gets the answer of the
 // upstream, which is the servers of Upstreams or else the server the client
-// addressed, asked over TCP conns, dialled through DialContext, that all the
-// flows served share. It rejects the flows of other networks.
+// addressed, asked over TCP conns, or the UDP sockets or TLS conns Upstreams
+// tells, dialled through DialContext, that all the flows served share. It
+// rejects the flows of other networks.
 //
 // The replies are kept in a cache all the flows served share, and a query a
 // kept reply answers is answered from it at once: within the lifetime the TTLs
@@ -50,6 +53,9 @@ var _ netflow.Handler = (*Handler)(nil)
 // A query no kept reply answers goes upstream, once for the clients asking the
 // same at once, is sent once more on a new conn if a failed one left it
 // unanswered, and is answered with SERVFAIL if the upstream does not answer.
+// Over UDP, which loses a datagram without either end knowing, it is sent
+// again after a second without a reply, then after two more, four and so on,
+// and a reply the server truncated is asked again over TCP.
 //
 // A reply too long for the UDP payload size of the client, 512 bytes unless its
 // OPT record tells more, is sent truncated, for the client to ask again over
@@ -65,16 +71,29 @@ var _ netflow.Handler = (*Handler)(nil)
 // dialled with the zero [net.Dialer]. A Handler must not be copied after first
 // use.
 type Handler struct {
-	// DialContext dials the upstream servers, with network "tcp". Its ctx
-	// carries the client of the flow the dial is for, as
-	// [netflow.ClientAddr] returns it. If nil, they are dialled with the
-	// zero [net.Dialer].
+	// DialContext dials the upstream servers, with network "tcp", or "udp"
+	// for those of Upstreams asked over UDP, whose conn is to carry each
+	// Write in a datagram of its own and return one per Read, as a conn
+	// [net.Dialer] dials does. Its ctx carries the client of the flow the
+	// dial is for, as [netflow.ClientAddr] returns it. If nil, they are
+	// dialled with the zero [net.Dialer].
 	DialContext netflow.DialFunc
 
-	// Upstreams, if not empty, are the host:port addresses of the DNS
-	// servers mirrored, as one, for every query, whichever server the
-	// client addressed; replies still come back from that server. If empty,
-	// each addressed server is mirrored.
+	// Upstreams, if not empty, are the DNS servers mirrored, as one, for
+	// every query, whichever server the client addressed; replies still come
+	// back from that server. If empty, each addressed server is mirrored.
+	//
+	// Each is the host:port address of a server asked over TCP, or a URL
+	// whose scheme tells how the server is asked, with the port 53 unless it
+	// gives one:
+	//   - tcp://host:port, over TCP, as a host:port alone;
+	//   - udp://host:port, over UDP;
+	//   - tls://host:port?sni=name, over TLS, port 853 unless given, the
+	//     certificate of the server verified for name, or else for host; see
+	//     TLSConfig.
+	//
+	// A server that cannot be named so, as one of another scheme, fails every
+	// query sent to it.
 	//
 	// A query goes to the first of them, and on to the next when one fails:
 	// when it cannot be dialled, does not answer within its share of
@@ -99,9 +118,17 @@ type Handler struct {
 
 	// IdleTimeout is how long a flow is served without a message either way
 	// and none awaiting its answer; a query the upstream leaves unanswered,
-	// or a TCP dial not back, for this long is given up. If zero or
-	// negative, it is 10 seconds.
+	// or a dial and its TLS handshake not back, for this long is given up.
+	// If zero or negative, it is 10 seconds.
 	IdleTimeout time.Duration
+
+	// TLSConfig, if not nil, is the TLS configuration of the servers of
+	// Upstreams asked over TLS, of which each conn gets a clone with the
+	// ServerName of its server. If nil, it is one of TLS 1.2 and later. A
+	// session cache that the conns of the Handler share is set unless it has
+	// a ClientSessionCache, so that a conn dialled after one closed resumes
+	// its session without a full handshake.
+	TLSConfig *tls.Config
 
 	// CacheSize is the most replies the cache keeps to answer later DNS
 	// queries with. If zero, it is 4096; if negative, the cache is
@@ -128,6 +155,10 @@ type Handler struct {
 	// sized guards the one copy of CacheSize and MaxStale into cache, which the first flow makes.
 	sized sync.Once
 	cache cache
+
+	// sessionsOnce guards sessions, the TLS sessions the conns over TLS resume, which the first of them makes.
+	sessionsOnce sync.Once
+	sessions     tls.ClientSessionCache
 
 	// chained guards chain, the Resolver of Middleware, which the first query builds.
 	chained sync.Once
