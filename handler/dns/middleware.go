@@ -23,11 +23,12 @@ type Query struct {
 	// Server is the host:port of the DNS server the client addressed.
 	Server string
 
-	// Upstreams are the host:port addresses of the DNS servers the Handler
-	// asks over TCP, in turn, the next when one fails: those of
-	// Handler.Upstreams, or else Server. The cache keeps the replies of
-	// each list of them apart. A Resolver that wants other servers
-	// replaces the slice rather than changing its elements.
+	// Upstreams are the DNS servers the Handler asks, in turn, the next
+	// when one fails, named as in Handler.Upstreams: a host:port asked over
+	// TCP, or a URL of udp, tcp or tls; those of Handler.Upstreams, or else
+	// Server. The cache keeps the replies of each list of them apart. A
+	// Resolver that wants other servers replaces the slice rather than
+	// changing its elements.
 	Upstreams []string
 }
 
