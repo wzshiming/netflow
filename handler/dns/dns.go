@@ -79,6 +79,16 @@ type Handler struct {
 	// dialled with the zero [net.Dialer].
 	DialContext netflow.DialFunc
 
+	// ListenPacket, if not nil, opens the sockets that the servers of
+	// Upstreams asked over UDP and named by their IP address are asked from,
+	// in place of DialContext: one of network "udp4" or "udp6" at ":0" for
+	// each such server, of which only the datagrams from that server are
+	// read. It is for a path whose UDP is a socket rather than a conn, as the
+	// ListenPacket of a [netflow.PacketListener]. Its ctx carries the client
+	// as that of DialContext does. A server named by its host name is still
+	// dialled with DialContext.
+	ListenPacket netflow.ListenPacketFunc
+
 	// Upstreams, if not empty, are the DNS servers mirrored, as one, for
 	// every query, whichever server the client addressed; replies still come
 	// back from that server. If empty, each addressed server is mirrored.

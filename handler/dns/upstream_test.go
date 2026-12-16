@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/wzshiming/netflow/addrport"
 )
 
 func TestParseUpstream(t *testing.T) {
@@ -237,6 +239,80 @@ func TestAsksUpstreamOverUDP(t *testing.T) {
 	}
 	if got := server.datagrams(); got != 2 {
 		t.Errorf("the server got %d datagrams, want 2", got)
+	}
+}
+
+func TestAsksUpstreamOverUDPFromSocketOfListenPacket(t *testing.T) {
+	packet, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := testServeDNSOverUDP(t, packet, 0, false)
+	dialer := &testDialer{}
+	var mu sync.Mutex
+	var listens []string
+	listen := func(ctx context.Context, network, address string) (net.PacketConn, error) {
+		mu.Lock()
+		listens = append(listens, network+" "+address)
+		mu.Unlock()
+		var config net.ListenConfig
+		return config.ListenPacket(ctx, network, address)
+	}
+	address := packet.LocalAddr().String()
+	h := &Handler{DialContext: dialer.DialContext, ListenPacket: listen, Upstreams: []string{"udp://" + address}, CacheSize: -1}
+	s := testServeUDP(t, h, testClient)
+	for _, id := range []uint16{0x1234, 0x4321} {
+		testExpectAnswered(t, s.ask(t, testAsk(t, "example.com.").withID(id), testServer), id, "example.com.", 1)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(listens) != 1 || listens[0] != "udp4 :0" {
+		t.Errorf("listens = %q, want the one socket of udp4 :0", listens)
+	}
+	if dials := dialer.dials(); len(dials) != 0 {
+		t.Errorf("dials = %q, want none", dials)
+	}
+	if got := server.datagrams(); got != 2 {
+		t.Errorf("the server got %d datagrams, want 2", got)
+	}
+}
+
+func TestPeerConnReadsTheDatagramsOfItsPeerAlone(t *testing.T) {
+	listen := func(network string) net.PacketConn {
+		t.Helper()
+		c, err := net.ListenPacket(network, "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	peer, stranger := listen("udp4"), listen("udp4")
+	conn, err := listenPeer(context.Background(), func(ctx context.Context, network, address string) (net.PacketConn, error) {
+		var config net.ListenConfig
+		return config.ListenPacket(ctx, network, "127.0.0.1:0")
+	}, addrport.Of(peer.LocalAddr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if conn.RemoteAddr().String() != peer.LocalAddr().String() {
+		t.Errorf("RemoteAddr = %v, want %v", conn.RemoteAddr(), peer.LocalAddr())
+	}
+	if _, err := conn.Write([]byte("query")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 16)
+	peer.SetReadDeadline(time.Now().Add(5 * time.Second))
+	n, from, err := peer.ReadFrom(buf)
+	if err != nil || string(buf[:n]) != "query" {
+		t.Fatalf("the peer read %q, %v; want the query", buf[:n], err)
+	}
+	stranger.WriteTo([]byte("stranger"), from)
+	peer.WriteTo([]byte("reply"), from)
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if n, err := conn.Read(buf); err != nil || string(buf[:n]) != "reply" {
+		t.Errorf("Read = %q, %v; want the reply of the peer alone", buf[:n], err)
 	}
 }
 

@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/addrport"
 	"github.com/wzshiming/netflow/internal/connwrap"
 )
 
@@ -250,11 +253,10 @@ func (h *Handler) dial(ctx context.Context, up Upstream) (net.Conn, error) {
 		conn net.Conn
 		err  error
 	}
-	dial := connwrap.DialOrZero(h.DialContext)
 	done := make(chan result)
 	go func() {
 		// The conn keeps ctx, which a dialer may bind it to; only the wait for it is bounded.
-		conn, err := dial(ctx, up.Network, up.Address)
+		conn, err := h.open(ctx, up)
 		if err == nil && up.TLS {
 			tlsConn := tls.Client(conn, h.tlsConfig(up.ServerName))
 			// The bound ends a handshake the server leaves hanging.
@@ -282,6 +284,17 @@ func (h *Handler) dial(ctx context.Context, up Upstream) (net.Conn, error) {
 		}
 		return nil, context.DeadlineExceeded
 	}
+}
+
+// open opens the conn to up, a socket of ListenPacket for a server over UDP named by its IP address if there is
+// ListenPacket, a conn of DialContext otherwise.
+func (h *Handler) open(ctx context.Context, up Upstream) (net.Conn, error) {
+	if up.Network == "udp" && h.ListenPacket != nil {
+		if server, err := netip.ParseAddrPort(up.Address); err == nil {
+			return listenPeer(ctx, h.ListenPacket, addrport.Unmap(server))
+		}
+	}
+	return connwrap.DialOrZero(h.DialContext)(ctx, up.Network, up.Address)
 }
 
 // tlsConfig is the configuration of a TLS conn to a server whose certificate is verified for serverName: TLSConfig, or
@@ -376,3 +389,41 @@ func (l *link) write(b []byte, idle time.Duration) error {
 	_, err := l.conn.Write(b)
 	return err
 }
+
+// listenPeer opens a socket of listen for server as the conn a link asks it on over UDP, see peerConn.
+func listenPeer(ctx context.Context, listen netflow.ListenPacketFunc, server netip.AddrPort) (net.Conn, error) {
+	network := "udp4"
+	if server.Addr().Is6() {
+		network = "udp6"
+	}
+	packet, err := listen(ctx, network, ":0")
+	if err != nil {
+		return nil, err
+	}
+	return peerConn{PacketConn: packet, peer: server}, nil
+}
+
+// peerConn is a socket as the conn of its one peer, as a dialled UDP conn is: each Write goes to the peer in a datagram
+// of its own, and each Read returns a datagram from the peer, those from anywhere else dropped.
+type peerConn struct {
+	net.PacketConn
+	peer netip.AddrPort
+}
+
+func (c peerConn) Read(p []byte) (int, error) {
+	for {
+		n, from, err := c.ReadFrom(p)
+		if err != nil {
+			return n, err
+		}
+		if addrport.Of(from) == c.peer {
+			return n, nil
+		}
+	}
+}
+
+func (c peerConn) Write(p []byte) (int, error) {
+	return c.WriteTo(p, net.UDPAddrFromAddrPort(c.peer))
+}
+
+func (c peerConn) RemoteAddr() net.Addr { return net.UDPAddrFromAddrPort(c.peer) }
