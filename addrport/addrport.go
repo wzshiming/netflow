@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"syscall"
 )
 
 // Unmap returns ap with an IPv4-mapped IPv6 address as IPv4, and the port kept.
@@ -46,11 +47,6 @@ type addrPortWriter interface {
 	WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error)
 }
 
-// addrPortTryWriter is an addrPortWriter that can tell a write that would wait, see TryWriteTo.
-type addrPortTryWriter interface {
-	TryWriteToAddrPort(b []byte, addr netip.AddrPort) (int, error)
-}
-
 // ReadFrom reads a datagram from pc with its ReadFromAddrPort, the method by
 // which the conns of package netflow read the address as an AddrPort; with
 // ReadFromUDPAddrPort if pc is a *net.UDPConn; else with its ReadFrom, whose
@@ -86,25 +82,66 @@ func WriteTo(pc net.PacketConn, b []byte, addr netip.AddrPort) (int, error) {
 // have waited: the datagram is to be written with [WriteTo].
 var ErrWouldBlock = errors.New("the write would block")
 
-// TryWriteTo writes b to addr as [WriteTo] does, but never waits, for a caller
-// that others wait for: it fails with [ErrWouldBlock] in place of waiting, for
-// room in the buffer of a socket, for a dial or for a name to be looked up.
+// TryWriteTo writes b to addr with [WriteTo] if the socket pc writes to has room
+// for a datagram, and else fails with [ErrWouldBlock], for a caller that others
+// wait for. It finds the socket below what wraps it by the methods
 //
-// It writes with the TryWriteToAddrPort of pc, a method of the same signature
-// as WriteToAddrPort, that several goroutines may call at once and along with
-// the other writes; or with the socket itself if pc is a *net.UDPConn, to its
-// peer for the zero AddrPort if it is connected. It fails with
-// [errors.ErrUnsupported] for any other pc, or one that itself does, which will
-// take no other datagram so either, as a *net.UDPConn does on Windows. Any other
-// error is one WriteTo could have returned.
+//	NetPacketConn() net.PacketConn
+//	RelayConn() net.Conn
+//
+// the first of which a wrapper has that passes on each datagram it writes, in
+// whatever form, to the conn it returns, or returns nil for if there is none.
+// It fails with [errors.ErrUnsupported] where it finds no socket, or cannot
+// tell, as on Windows: no other datagram of pc is written so either.
+//
+// A conn whose write waits for more than its socket, as for a name to be looked
+// up, has a method TryWriteToAddrPort, of the signature of WriteToAddrPort,
+// which is called in place of that and passes on what it need not wait for with
+// TryWriteTo.
 func TryWriteTo(pc net.PacketConn, b []byte, addr netip.AddrPort) (int, error) {
-	switch pc := pc.(type) {
-	case addrPortTryWriter:
+	if pc, ok := pc.(interface {
+		TryWriteToAddrPort(b []byte, addr netip.AddrPort) (int, error)
+	}); ok {
 		return pc.TryWriteToAddrPort(b, addr)
-	case *net.UDPConn:
-		return tryWriteUDP(pc, b, addr)
 	}
-	return 0, errors.ErrUnsupported
+	socket := socketOf(pc)
+	if socket == nil {
+		return 0, errors.ErrUnsupported
+	}
+	rc, err := socket.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	switch room, err := hasRoom(rc); {
+	case err != nil:
+		return 0, err
+	case !room:
+		return 0, ErrWouldBlock
+	}
+	return WriteTo(pc, b, addr)
+}
+
+// maxWrappers bounds how many conns that wrap each other socketOf looks through.
+const maxWrappers = 32
+
+// socketOf is the socket c writes to, nil for none that tells whether it has room.
+func socketOf(c any) syscall.Conn {
+	if !canPoll {
+		return nil
+	}
+	for range maxWrappers {
+		switch conn := c.(type) {
+		case interface{ NetPacketConn() net.PacketConn }:
+			c = conn.NetPacketConn()
+		case syscall.Conn:
+			return conn
+		case interface{ RelayConn() net.Conn }:
+			c = conn.RelayConn()
+		default:
+			return nil
+		}
+	}
+	return nil
 }
 
 // A ForwardFunc relays p, a datagram a client sent to target, on the goroutine

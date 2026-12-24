@@ -178,17 +178,14 @@ func (c *proxiedConn) WriteToAddrPort(p []byte, addr netip.AddrPort) (int, error
 	return c.sendTo(p, addrport.Unmap(addr).String())
 }
 
-// TryWriteToAddrPort writes as WriteToAddrPort does, unless that would wait, as for the first dial, see [addrport.TryWriteTo]. A session of a conn per destination takes none so.
-func (c *proxiedConn) TryWriteToAddrPort(p []byte, addr netip.AddrPort) (int, error) {
+// NetPacketConn returns the conn of a full cone session, nil while it is not decided and for one of a conn per destination, see [addrport.TryWriteTo].
+func (c *proxiedConn) NetPacketConn() net.PacketConn {
 	select {
 	case <-c.decided:
+		return c.cone
 	default:
-		return 0, addrport.ErrWouldBlock
+		return nil
 	}
-	if c.cone == nil {
-		return 0, errors.ErrUnsupported
-	}
-	return addrport.TryWriteTo(c.cone, p, addr)
 }
 
 // sendTo sends p to destination through the conn it has of its own.
