@@ -1,9 +1,11 @@
 package capture
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 )
 
@@ -92,3 +94,48 @@ type stringAddr string
 
 func (a stringAddr) Network() string { return "test" }
 func (a stringAddr) String() string  { return string(a) }
+
+// TestPacketConnReadsDatagramsOfSharedBuffers delivers datagrams of every kind of size, more than the session queues, while others are read: each must arrive as it was, whichever buffers were taken back for it.
+func TestPacketConnReadsDatagramsOfSharedBuffers(t *testing.T) {
+	var sessions sync.WaitGroup
+	for id := range 4 {
+		sessions.Go(func() {
+			c, _ := testPacketConn()
+			// payload returns the payload of the i-th datagram of the session, all of it told by i and id.
+			payload := func(i int) []byte {
+				size := []int{0, 1, lendFrom - 1, lendFrom, 1200, len(payloadBuf{}), len(payloadBuf{}) + 1}[i%7]
+				return bytes.Repeat([]byte{byte(i), byte(id)}, size/2+1)[:size]
+			}
+			b := make([]byte, 65535)
+			scratch := make([]byte, 65535)
+			for i := 0; i < 2000; i += 6 {
+				for j := range 6 {
+					// The buffer the payload comes in is used again at once.
+					p := scratch[:copy(scratch, payload(i+j))]
+					c.Deliver(NewDatagram(p, target))
+					clear(p)
+				}
+				// The queue holds the first four, the others were dropped.
+				for j := range 4 {
+					n, from, err := c.ReadFromAddrPort(b)
+					if err != nil || from != target || !bytes.Equal(b[:n], payload(i+j)) {
+						t.Errorf("read %d: %d bytes of %v, %v, want the %d of the datagram", i+j, n, from, err, len(payload(i+j)))
+						return
+					}
+				}
+			}
+		})
+	}
+	sessions.Wait()
+}
+
+func TestNewDatagramMakesNoGarbageOfABulkTransfer(t *testing.T) {
+	c, _ := testPacketConn()
+	payload, b := make([]byte, 1200), make([]byte, 2048)
+	if n := testing.AllocsPerRun(1000, func() {
+		c.Deliver(NewDatagram(payload, target))
+		c.ReadFromAddrPort(b)
+	}); n >= 1 {
+		t.Errorf("%v allocations a datagram, want none", n)
+	}
+}

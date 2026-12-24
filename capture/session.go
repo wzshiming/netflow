@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"bytes"
 	"iter"
 	"net"
 	"net/netip"
@@ -23,6 +24,40 @@ const DefaultQueueLen = 128
 type Datagram struct {
 	Payload []byte
 	Target  netip.AddrPort
+	// lent is the buffer of payloads Payload is in, if any.
+	lent *payloadBuf
+}
+
+// payloadBuf holds the payload of a datagram the size most of a bulk transfer
+// have, which those of links of 1500 bytes and those of 1280 fill well.
+type payloadBuf [2048]byte
+
+// lendFrom is the size from which NewDatagram takes a payloadBuf: a smaller
+// payload costs less on its own than the rest of the buffer, held while it is
+// queued.
+const lendFrom = 512
+
+// payloads are the buffers of the datagrams read or dropped, for those to come.
+var payloads = sync.Pool{New: func() any { return new(payloadBuf) }}
+
+// NewDatagram returns the datagram of a copy of payload to target. The copy is
+// in a buffer the datagrams share, where it fits one, so that a bulk transfer
+// makes no garbage of each: [Session.Deliver] of a datagram dropped, and a
+// [PacketConn] that has read one, take it back.
+func NewDatagram(payload []byte, target netip.AddrPort) Datagram {
+	if len(payload) < lendFrom || len(payload) > len(payloadBuf{}) {
+		return Datagram{Payload: bytes.Clone(payload), Target: target}
+	}
+	buf := payloads.Get().(*payloadBuf)
+	return Datagram{Payload: buf[:copy(buf[:], payload)], Target: target, lent: buf}
+}
+
+// free takes the buffer of d back, if it is one of payloads; Payload must not
+// be used after.
+func (d Datagram) free() {
+	if d.lent != nil {
+		payloads.Put(d.lent)
+	}
 }
 
 // Session is what a UDP or ICMP flow and its conn share: the datagrams queued
@@ -62,7 +97,8 @@ func newSession(queueLen int, clock *atomic.Uint64, onClose func()) *Session {
 func (s *Session) Touch() { s.active.Store(s.clock.Add(1)) }
 
 // Deliver queues d for the handler, dropping it if the queue is full, and
-// touches the session.
+// touches the session. The Payload of a datagram of [NewDatagram] must not be
+// used after.
 func (s *Session) Deliver(d Datagram) {
 	s.Touch()
 	select {
@@ -72,6 +108,7 @@ func (s *Session) Deliver(d Datagram) {
 		default:
 		}
 	default:
+		d.free()
 	}
 }
 

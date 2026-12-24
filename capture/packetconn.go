@@ -47,7 +47,9 @@ func (c *PacketConn) ReadFromAddrPort(b []byte) (int, netip.AddrPort, error) {
 	if err != nil {
 		return 0, netip.AddrPort{}, err
 	}
-	return copy(b, d.Payload), d.Target, nil
+	n := copy(b, d.Payload)
+	d.free()
+	return n, d.Target, nil
 }
 
 func (c *PacketConn) Read(b []byte) (int, error) {
