@@ -35,6 +35,10 @@ import (
 // RelayConn as well which of the two that is, so that a relay that waits for a
 // datagram before it takes a buffer for it does so for a wrapper that has a
 // method WaitRead() error, or a RelayConn of its own.
+//
+// The datagrams of a UDP session are forwarded as they are captured, see
+// [addrport.Forward], only for a wrapper that has a method Forward as well, or
+// that is no net.PacketConn: another reads them all.
 func WrapConnHandler(next Handler, wrap func(f Flow, conn net.Conn) net.Conn) Handler {
 	return HandlerFunc(func(ctx context.Context, f Flow) {
 		next.ServeFlow(ctx, wrapFlow(f, wrap))
@@ -148,6 +152,9 @@ func (c wrappedUDPConn) RelayConn() net.Conn {
 	}
 	return c.Conn
 }
+
+// Forward forwards the datagrams the wrapper would read, where it can, see [addrport.Forward].
+func (c wrappedUDPConn) Forward(f addrport.ForwardFunc) error { return addrport.Forward(c.packet, f) }
 
 func (c wrappedUDPConn) WriteICMPTo(e ICMPError, target netip.AddrPort) error {
 	return c.inner.WriteICMPTo(e, target)

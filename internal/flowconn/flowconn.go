@@ -59,6 +59,9 @@ func (c udpConn) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
 // RelayConn is the conn the reads of c are passed on to, see [connwrap.Conn.RelayConn].
 func (c udpConn) RelayConn() net.Conn { return c.Conn }
 
+// Forward forwards the datagrams of the conn, where it can, see [addrport.Forward].
+func (c udpConn) Forward(f addrport.ForwardFunc) error { return addrport.Forward(c.pc, f) }
+
 func (udpConn) WriteICMPTo(netflow.ICMPError, netip.AddrPort) error {
 	return errors.ErrUnsupported
 }

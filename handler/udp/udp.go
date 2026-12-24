@@ -148,6 +148,14 @@ func (h *Handler) serveCone(ctx context.Context, conn netflow.UDPConn, client ne
 		defer end()
 		relayPackets(remote, conn, touch)
 	})
+	// Where both can, the datagrams of the client go to remote as they are captured, with no other goroutine to wake. The error is that they cannot.
+	_ = addrport.Forward(conn, func(p []byte, target netip.AddrPort) error {
+		_, err := addrport.TryWriteTo(remote, p, target)
+		if err == nil {
+			touch()
+		}
+		return err
+	})
 	relayPackets(conn, remote, touch)
 	end()
 	replies.Wait()
