@@ -46,6 +46,11 @@ type addrPortWriter interface {
 	WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error)
 }
 
+// addrPortTryWriter is an addrPortWriter that can tell a write that would wait, see TryWriteTo.
+type addrPortTryWriter interface {
+	TryWriteToAddrPort(b []byte, addr netip.AddrPort) (int, error)
+}
+
 // ReadFrom reads a datagram from pc with its ReadFromAddrPort, the method by
 // which the conns of package netflow read the address as an AddrPort; with
 // ReadFromUDPAddrPort if pc is a *net.UDPConn; else with its ReadFrom, whose
@@ -83,16 +88,21 @@ var ErrWouldBlock = errors.New("the write would block")
 
 // TryWriteTo writes b to addr as [WriteTo] does, but never waits, for a caller
 // that others wait for: it fails with [ErrWouldBlock] in place of waiting, for
-// room in the buffer of a socket, for a dial or for a name to be looked up. It
-// is the TryWriteToAddrPort of pc, a method that several goroutines may call at
-// once, and along with the other writes; it fails with [errors.ErrUnsupported]
-// for a pc without one, or whose own does, which will not write any other
-// datagram so either. Any other error is one WriteTo could have returned.
+// room in the buffer of a socket, for a dial or for a name to be looked up.
+//
+// It writes with the TryWriteToAddrPort of pc, a method of the same signature
+// as WriteToAddrPort, that several goroutines may call at once and along with
+// the other writes; or with the socket itself if pc is a *net.UDPConn, to its
+// peer for the zero AddrPort if it is connected. It fails with
+// [errors.ErrUnsupported] for any other pc, or one that itself does, which will
+// take no other datagram so either, as a *net.UDPConn does on Windows. Any other
+// error is one WriteTo could have returned.
 func TryWriteTo(pc net.PacketConn, b []byte, addr netip.AddrPort) (int, error) {
-	if pc, ok := pc.(interface {
-		TryWriteToAddrPort(b []byte, addr netip.AddrPort) (int, error)
-	}); ok {
+	switch pc := pc.(type) {
+	case addrPortTryWriter:
 		return pc.TryWriteToAddrPort(b, addr)
+	case *net.UDPConn:
+		return tryWriteUDP(pc, b, addr)
 	}
 	return 0, errors.ErrUnsupported
 }
