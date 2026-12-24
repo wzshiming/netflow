@@ -6,8 +6,10 @@ import (
 	"io"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/addrport"
 	"github.com/wzshiming/netflow/datagram"
 	"github.com/wzshiming/netflow/handler/udp"
 )
@@ -226,15 +228,74 @@ func TestCloseNetworkClosesTheConnsOfItsNetworkAlone(t *testing.T) {
 	}
 }
 
+// A reader waits for a datagram of a tracked conn, and holds no buffer until then: of a socket, of a session of udp.Proxied and of a dialled association.
 func TestTrackedPacketConnCanBeWaitedOn(t *testing.T) {
-	var tr tracker
-	pc, err := tr.ListenPacket(nil)(t.Context(), "udp", "127.0.0.1:0")
+	echo, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pc.Close()
-	if datagram.Waiter(pc) == nil {
-		t.Error("a reader cannot wait on a tracked UDP socket, so it holds a buffer while idle")
+	defer echo.Close()
+	go func() {
+		buf := make([]byte, 64)
+		for {
+			n, from, err := echo.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			echo.WriteToUDPAddrPort(buf[:n], from)
+		}
+	}()
+	target := echo.LocalAddr().(*net.UDPAddr).AddrPort()
+	var tr tracker
+	associate := tr.DialContext(func(ctx context.Context, network, address string) (net.Conn, error) {
+		sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			return nil, err
+		}
+		return association{sock}, nil
+	})
+	for name, open := range map[string]func() (net.PacketConn, error){
+		"socket": func() (net.PacketConn, error) { return tr.ListenPacket(nil)(t.Context(), "udp4", "127.0.0.1:0") },
+		"session of a conn per destination": func() (net.PacketConn, error) {
+			return tr.ListenPacket(udp.Proxied(&net.Dialer{}, udp.ProxiedOptions{}))(t.Context(), "udp4", ":0")
+		},
+		"full cone session": func() (net.PacketConn, error) {
+			return tr.ListenPacket(udp.Proxied(netflow.DialFunc(associate), udp.ProxiedOptions{}))(t.Context(), "udp4", ":0")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pc, err := open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pc.Close()
+			wait := datagram.Waiter(pc)
+			if wait == nil {
+				t.Fatal("a reader cannot wait on it, so it holds a buffer while idle")
+			}
+			waited := make(chan error, 1)
+			go func() { waited <- wait() }()
+			select {
+			case err := <-waited:
+				t.Fatalf("the wait returned %v without a datagram", err)
+			case <-time.After(20 * time.Millisecond):
+			}
+			if _, err := addrport.WriteTo(pc, []byte("x"), target); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-waited:
+				if err != nil {
+					t.Fatalf("the wait for the reply returned %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the wait goes on with a reply to read")
+			}
+			buf := make([]byte, 64)
+			if n, from, err := addrport.ReadFrom(pc, buf); err != nil || string(buf[:n]) != "x" || from != target {
+				t.Fatalf("read %q from %v, %v, want the reply from %v", buf[:n], from, err, target)
+			}
+		})
 	}
 }
 

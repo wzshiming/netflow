@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/datagram"
 	"github.com/wzshiming/netflow/flowtest"
 )
 
@@ -364,4 +365,43 @@ func tcpPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
 		p.Close()
 	})
 	return c.(*net.TCPConn), p.(*net.TCPConn)
+}
+
+// waitingConn is a wrapper that is a net.PacketConn and tells when it has a datagram.
+type waitingConn struct {
+	recordingPacketConn
+	waits int
+}
+
+func (c *waitingConn) WaitRead() error {
+	c.waits++
+	return nil
+}
+
+func TestTheWrappedUDPConnWaitsForADatagramWhereItReadsThem(t *testing.T) {
+	serve := func(wrap func(netflow.Flow, net.Conn) net.Conn) func() error {
+		var wait func() error
+		session := flowtest.NewSession(wrapClient, wrapTarget)
+		netflow.WrapConnHandler(netflow.HandlerFunc(func(_ context.Context, f netflow.Flow) {
+			uf, _ := netflow.AsUDP(f)
+			c, err := uf.AcceptUDP()
+			if err != nil {
+				t.Fatal(err)
+			}
+			wait = datagram.Waiter(c)
+		}), wrap).ServeFlow(context.Background(), flowtest.NewFlow("udp", wrapTarget, wrapClient, session))
+		return wait
+	}
+	waiting := &waitingConn{}
+	wait := serve(func(_ netflow.Flow, c net.Conn) net.Conn {
+		waiting.recordingPacketConn = recordingPacketConn{recordingConn: &recordingConn{Conn: c}, pc: c.(net.PacketConn)}
+		return waiting
+	})
+	if wait == nil || wait() != nil || waiting.waits != 1 {
+		t.Errorf("the wrapper was waited for %d times, want once", waiting.waits)
+	}
+	// A wrapper that reads datagrams, and does not tell when it has one, is not waited for past it.
+	if serve((&wrapRecorder{packet: true}).wrap) != nil {
+		t.Error("the conn past a wrapper that reads the datagrams is waited for")
+	}
 }

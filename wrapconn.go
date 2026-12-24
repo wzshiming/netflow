@@ -31,7 +31,10 @@ import (
 // kernel, and tells it is the wrapper reads and writes go to with a method
 // RelayConn() net.Conn; that of a UDP session reads and writes a datagram with
 // its address as a [netip.AddrPort], see [addrport.ReadFrom], with the methods
-// of the wrapper, or of the conn past it, where they have them.
+// of the wrapper, or of the conn past it, where they have them, and tells with
+// RelayConn as well which of the two that is, so that a relay that waits for a
+// datagram before it takes a buffer for it does so for a wrapper that has a
+// method WaitRead() error, or a RelayConn of its own.
 func WrapConnHandler(next Handler, wrap func(f Flow, conn net.Conn) net.Conn) Handler {
 	return HandlerFunc(func(ctx context.Context, f Flow) {
 		next.ServeFlow(ctx, wrapFlow(f, wrap))
@@ -136,6 +139,14 @@ func (c wrappedUDPConn) ReadFromAddrPort(p []byte) (int, netip.AddrPort, error) 
 // WriteToAddrPort writes a datagram as WriteTo does, see [addrport.WriteTo].
 func (c wrappedUDPConn) WriteToAddrPort(p []byte, addr netip.AddrPort) (int, error) {
 	return addrport.WriteTo(c.packet, p, addr)
+}
+
+// RelayConn returns the conn the datagrams go through: the wrapper, or the conn past it.
+func (c wrappedUDPConn) RelayConn() net.Conn {
+	if conn, ok := c.packet.(net.Conn); ok {
+		return conn
+	}
+	return c.Conn
 }
 
 func (c wrappedUDPConn) WriteICMPTo(e ICMPError, target netip.AddrPort) error {

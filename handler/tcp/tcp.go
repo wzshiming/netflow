@@ -97,7 +97,16 @@ func (h *Handler) halfCloseIdle() time.Duration {
 	return positive.Or(h.HalfCloseTimeout, 60*time.Second)
 }
 
-var bufferPool = sync.Pool{New: func() any { return new([32 * 1024]byte) }}
+// bufferSize is the size of the buffers of a direction that copies in bulk, and smallBufferSize of one that waits.
+const (
+	bufferSize      = 32 << 10
+	smallBufferSize = 2 << 10
+)
+
+var (
+	bufferPool      = sync.Pool{New: func() any { return new([bufferSize]byte) }}
+	smallBufferPool = sync.Pool{New: func() any { return new([smallBufferSize]byte) }}
+)
 
 // tunnel pipes a and b into each other, passing an ended direction on with CloseWrite, and closes both once done, when ctx ends, or once the direction left open forwards nothing for idleFor.
 //
@@ -116,39 +125,47 @@ func tunnel(ctx context.Context, a, b net.Conn, idleFor time.Duration) {
 	stop := context.AfterFunc(ctx, closeBoth)
 	defer stop()
 	var (
-		idleMu    sync.Mutex
+		mu sync.Mutex
+		// ended is set once a direction ended, touchIdle and stopIdle once the other goes on alone.
+		ended     bool
 		touchIdle func()
+		stopIdle  func() bool
 	)
 	touch := func() {
-		idleMu.Lock()
-		defer idleMu.Unlock()
+		mu.Lock()
+		defer mu.Unlock()
 		if touchIdle != nil {
 			touchIdle()
 		}
 	}
-	done := make(chan *direction, 2)
-	ab, ba := newDirection(b, a), newDirection(a, b)
-	go ab.copy(touch, done)
-	go ba.copy(touch, done)
-	first := <-done
-	if first.reset {
-		resetBoth()
-	} else if !first.halfClosed {
-		closeBoth()
-	} else {
-		idleMu.Lock()
-		var stopIdle func() bool
-		touchIdle, stopIdle = idle.After(idleFor, closeBoth)
-		idleMu.Unlock()
-		defer stopIdle()
-		if first == ab {
-			ba.watch()
-		} else {
-			ab.watch()
+	// run copies d, and acts on its end for other.
+	run := func(d, other *direction) {
+		d.copy(touch)
+		mu.Lock()
+		first := !ended
+		ended = true
+		if first && d.halfClosed && !d.reset {
+			touchIdle, stopIdle = idle.After(idleFor, closeBoth)
+		}
+		mu.Unlock()
+		switch {
+		case d.reset:
+			resetBoth()
+		case !first:
+		case d.halfClosed:
+			other.watch()
+		default:
+			closeBoth()
 		}
 	}
-	if second := <-done; second.reset {
-		resetBoth()
+	ab, ba := newDirection(b, a), newDirection(a, b)
+	var group sync.WaitGroup
+	group.Go(func() { run(ab, ba) })
+	// The goroutine of the flow copies the other direction: a flow takes two, not a third that waits for them.
+	run(ba, ab)
+	group.Wait()
+	if stopIdle != nil {
+		stopIdle()
 	}
 }
 
@@ -169,8 +186,8 @@ func newDirection(dst, src net.Conn) *direction {
 	return &direction{dst: dst, src: src, fast: interruptible(src)}
 }
 
-// copy copies until src ends or a conn fails, passes the end of src on to dst, and sends d to done.
-func (d *direction) copy(touch func(), done chan<- *direction) {
+// copy copies until src ends or a conn fails, and passes the end of src on to dst.
+func (d *direction) copy(touch func()) {
 	var err error
 	if d.fast {
 		_, err = io.Copy(d.dst, d.src)
@@ -187,16 +204,56 @@ func (d *direction) copy(touch func(), done chan<- *direction) {
 		d.halfClosed = closer.CloseWrite() == nil
 	}
 	d.reset = netflow.IsReset(err)
-	done <- d
 }
 
-// count copies through the pooled buffer, calling touch after each write that forwarded bytes.
+// count copies through pooled buffers, calling touch after each write that forwarded bytes.
+//
+// It waits for the next bytes with a small buffer, which is all a direction holds that has nothing to copy, as most of
+// those open have at any time, and copies in bulk through a large one: from a read that filled the small one until one
+// that would leave most of the large one empty.
+//
+// Only the Read of src is used: a WriteTo, which *net.TCPConn has, would copy past the writes that touch.
 func (d *direction) count(touch func()) error {
-	buf := bufferPool.Get().(*[32 * 1024]byte)
-	defer bufferPool.Put(buf)
-	// Only src's Read is shown to the copy: a WriteTo, which *net.TCPConn has, would be used in place of buf, and copy past the writes that touch.
-	_, err := io.CopyBuffer(touchWriter{d.dst, touch}, struct{ io.Reader }{d.src}, buf[:])
-	return err
+	small := smallBufferPool.Get().(*[smallBufferSize]byte)
+	defer smallBufferPool.Put(small)
+	var large *[bufferSize]byte
+	release := func() {
+		if large != nil {
+			bufferPool.Put(large)
+			large = nil
+		}
+	}
+	defer release()
+	buf := small[:]
+	for {
+		n, readErr := d.src.Read(buf)
+		if n > 0 {
+			wrote, err := d.dst.Write(buf[:n])
+			if wrote > 0 {
+				touch()
+			}
+			if err != nil {
+				return err
+			}
+			if wrote != n {
+				return io.ErrShortWrite
+			}
+		}
+		if readErr == io.EOF {
+			return nil
+		}
+		if readErr != nil {
+			return readErr
+		}
+		switch {
+		case large == nil && n == len(small):
+			large = bufferPool.Get().(*[bufferSize]byte)
+			buf = large[:]
+		case large != nil && n < bufferSize/2:
+			release()
+			buf = small[:]
+		}
+	}
 }
 
 // watch has a copy that does not count go on counting: the deadline interrupts its read, between two writes.
@@ -225,18 +282,4 @@ func interruptible(c net.Conn) bool {
 		}
 	}
 	return false
-}
-
-// touchWriter calls touch after each Write that forwarded bytes.
-type touchWriter struct {
-	io.Writer
-	touch func()
-}
-
-func (w touchWriter) Write(p []byte) (int, error) {
-	n, err := w.Writer.Write(p)
-	if n > 0 {
-		w.touch()
-	}
-	return n, err
 }

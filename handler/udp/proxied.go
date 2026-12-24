@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wzshiming/netflow"
+	"github.com/wzshiming/netflow/addrport"
 	"github.com/wzshiming/netflow/datagram"
 	"github.com/wzshiming/netflow/internal/positive"
 )
@@ -86,6 +87,7 @@ func Proxied(dialer netflow.Dialer, opts ProxiedOptions) netflow.ListenPacketFun
 			retryAfter: positive.Or(opts.FailTimeout, proxiedFailTimeout),
 			decided:    make(chan struct{}),
 			replies:    make(chan proxiedReply),
+			waited:     make(chan proxiedReply, 1),
 			done:       make(chan struct{}),
 		}
 		conn.targets = &targetSet[string]{
@@ -128,10 +130,16 @@ type proxiedConn struct {
 	started bool
 	closed  bool
 
+	// wait waits for a datagram of cone, nil where it cannot tell; set by waitOnce.
+	waitOnce sync.Once
+	wait     func() error
+
 	// decided is closed once it is known whether the session is full cone: at the first dial, or at once when symmetric.
 	decided chan struct{}
 	replies chan proxiedReply
-	done    chan struct{}
+	// waited holds the reply a WaitRead found, for the next read.
+	waited chan proxiedReply
+	done   chan struct{}
 }
 
 // proxiedReply is a datagram a destination's conn received, and the destination it is from.
@@ -141,30 +149,62 @@ type proxiedReply struct {
 }
 
 func (c *proxiedConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	cone, err := c.coneTo(addr)
+	if err != nil {
+		return 0, err
+	}
+	if cone != nil {
+		return cone.WriteTo(p, addr)
+	}
+	return c.sendTo(p, addr.String())
+}
+
+// WriteToAddrPort writes as WriteTo does, without a *net.UDPAddr for addr where the conn it goes to takes none, see [addrport.WriteTo].
+func (c *proxiedConn) WriteToAddrPort(p []byte, addr netip.AddrPort) (int, error) {
+	var first net.Addr
+	select {
+	case <-c.decided:
+	default:
+		first = net.UDPAddrFromAddrPort(addr)
+	}
+	cone, err := c.coneTo(first)
+	if err != nil {
+		return 0, err
+	}
+	if cone != nil {
+		return addrport.WriteTo(cone, p, addr)
+	}
+	// The address as a *net.UDPAddr has it, so that both name one destination.
+	return c.sendTo(p, addrport.Unmap(addr).String())
+}
+
+// sendTo sends p to destination through the conn it has of its own.
+func (c *proxiedConn) sendTo(p []byte, destination string) (int, error) {
+	if err := c.targets.send(destination, p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// coneTo returns the conn of a full cone session, and nil for one of a conn per destination; a session not yet decided dials addr first.
+func (c *proxiedConn) coneTo(addr net.Addr) (net.PacketConn, error) {
 	select {
 	case <-c.decided:
 	default:
 		cone, err := c.openFirst(addr)
-		if err != nil {
-			return 0, err
-		}
-		if cone != nil {
-			return cone.WriteTo(p, addr)
+		if cone != nil || err != nil {
+			return cone, err
 		}
 	}
-	if c.cone != nil {
-		c.mu.Lock()
-		closed := c.closed
-		c.mu.Unlock()
-		if closed {
-			return 0, net.ErrClosed
-		}
-		return c.cone.WriteTo(p, addr)
+	if c.cone == nil {
+		return nil, nil
 	}
-	if err := c.targets.send(addr.String(), p); err != nil {
-		return 0, err
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, net.ErrClosed
 	}
-	return len(p), nil
+	return c.cone, nil
 }
 
 // openFirst dials the session's first conn, which decides whether it is full cone, unless another write already did. It returns the conn of a full cone session; that of a destination it hands to targets.
@@ -240,23 +280,91 @@ func (d proxiedDestination) Network() string { return "udp" }
 func (d proxiedDestination) String() string  { return string(d) }
 
 func (c *proxiedConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	cone, err := c.readCone()
+	if err != nil {
+		return 0, nil, err
+	}
+	if cone != nil {
+		n, source, err := cone.ReadFrom(p)
+		return n, udpAddrOf(source), err
+	}
+	return c.readReply(p)
+}
+
+// ReadFromAddrPort reads as ReadFrom does, without a *net.UDPAddr for the source where the conn it comes from gives none, see [addrport.ReadFrom].
+func (c *proxiedConn) ReadFromAddrPort(p []byte) (int, netip.AddrPort, error) {
+	cone, err := c.readCone()
+	if err != nil {
+		return 0, netip.AddrPort{}, err
+	}
+	if cone != nil {
+		return addrport.ReadFrom(cone, p)
+	}
+	n, source, err := c.readReply(p)
+	return n, addrport.Of(source), err
+}
+
+// readCone waits until the session is decided, and returns the conn of a full cone one, nil for one of a conn per destination.
+func (c *proxiedConn) readCone() (net.PacketConn, error) {
+	// Checked first: a reply that WaitRead found is not read once the session is closed.
+	select {
+	case <-c.done:
+		return nil, net.ErrClosed
+	default:
+	}
 	select {
 	case <-c.decided:
+		return c.cone, nil
 	case <-c.done:
-		return 0, nil, net.ErrClosed
+		return nil, net.ErrClosed
 	}
-	if c.cone != nil {
-		n, source, err := c.cone.ReadFrom(p)
-		return n, udpAddrOf(source), err
+}
+
+// readReply reads the next reply to a session of a conn per destination: the one WaitRead found, if it did, first.
+func (c *proxiedConn) readReply(p []byte) (int, net.Addr, error) {
+	var reply proxiedReply
+	select {
+	case reply = <-c.waited:
+	default:
+		select {
+		case reply = <-c.waited:
+		case reply = <-c.replies:
+		case <-c.done:
+			return 0, nil, net.ErrClosed
+		}
+	}
+	n := copy(p, reply.Data)
+	reply.Release()
+	return n, reply.source, nil
+}
+
+// WaitRead waits until a read would not block, as [datagram.Waiter] looks for, so that a relay that waits for the replies of a session holds no buffer. It is for one reader at a time. It returns [errors.ErrUnsupported] for a full cone session whose conn cannot tell.
+func (c *proxiedConn) WaitRead() error {
+	cone, err := c.readCone()
+	if err != nil {
+		return err
+	}
+	if cone != nil {
+		c.waitOnce.Do(func() { c.wait = datagram.Waiter(cone) })
+		if c.wait == nil {
+			return errors.ErrUnsupported
+		}
+		return c.wait()
+	}
+	if len(c.waited) > 0 {
+		return nil
 	}
 	select {
 	case reply := <-c.replies:
-		n := copy(p, reply.Data)
-		reply.Release()
-		return n, reply.source, nil
+		select {
+		case c.waited <- reply:
+			return nil
+		case <-c.done:
+			reply.Release()
+		}
 	case <-c.done:
-		return 0, nil, net.ErrClosed
 	}
+	return net.ErrClosed
 }
 
 // udpAddrOf is addr as a *net.UDPAddr, which a session answers its client from, when it names an IP and port.
