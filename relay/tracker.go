@@ -10,6 +10,7 @@ import (
 
 	"github.com/wzshiming/netflow"
 	"github.com/wzshiming/netflow/addrport"
+	"github.com/wzshiming/netflow/datagram"
 	"github.com/wzshiming/netflow/internal/connwrap"
 )
 
@@ -40,7 +41,7 @@ func (t *tracker) DialContext(dial netflow.DialFunc) netflow.DialFunc {
 		}
 		var tc net.Conn
 		if pc, ok := conn.(net.PacketConn); ok && !isUDPConn(conn) {
-			tc = &trackedPacketDialConn{Conn: conn, packet: pc, t: t}
+			tc = &trackedPacketDialConn{Conn: conn, packet: pc, waiter: waiter{datagram.Waiter(conn)}, t: t}
 		} else {
 			tc = &trackedConn{Conn: connwrap.Conn{Conn: conn}, t: t}
 		}
@@ -66,7 +67,7 @@ func (t *tracker) ListenPacket(listen netflow.ListenPacketFunc) netflow.ListenPa
 		if err != nil {
 			return nil, err
 		}
-		tc := &trackedPacketConn{PacketConn: pc, t: t}
+		tc := &trackedPacketConn{PacketConn: pc, waiter: waiter{datagram.Waiter(pc)}, t: t}
 		t.add(tc, isIPv6(pc.LocalAddr()))
 		return tc, nil
 	}
@@ -146,8 +147,20 @@ func (c *trackedConn) Close() error {
 // copies a [connwrap.Conn] passes on, which a datagram conn has no use for.
 type trackedPacketDialConn struct {
 	net.Conn
+	waiter
 	packet net.PacketConn
 	t      *tracker
+}
+
+// waiter waits for a datagram of a conn as its func does, that of [datagram.Waiter], nil where it cannot tell.
+type waiter struct{ wait func() error }
+
+// WaitRead waits for the next datagram, so that a reader holds no buffer until it is there, or returns [errors.ErrUnsupported].
+func (w waiter) WaitRead() error {
+	if w.wait == nil {
+		return errors.ErrUnsupported
+	}
+	return w.wait()
 }
 
 func (c *trackedPacketDialConn) Close() error {
@@ -163,11 +176,22 @@ func (c *trackedPacketDialConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	return c.packet.WriteTo(b, addr)
 }
 
+// ReadFromAddrPort reads a datagram from the conn c wraps, see [addrport.ReadFrom].
+func (c *trackedPacketDialConn) ReadFromAddrPort(b []byte) (int, netip.AddrPort, error) {
+	return addrport.ReadFrom(c.packet, b)
+}
+
+// WriteToAddrPort writes a datagram with the conn c wraps, see [addrport.WriteTo].
+func (c *trackedPacketDialConn) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
+	return addrport.WriteTo(c.packet, b, addr)
+}
+
 // trackedPacketConn is a tracked packet conn, which passes all but its Close on
-// to the conn it wraps. It gives the raw conn of that one too, so that a reader
-// can wait for its next datagram without holding a buffer.
+// to the conn it wraps. It waits for a datagram of that one too, so that a reader
+// holds no buffer until there is one, and gives its raw conn.
 type trackedPacketConn struct {
 	net.PacketConn
+	waiter
 	t *tracker
 }
 

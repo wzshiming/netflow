@@ -59,6 +59,106 @@ func TestProxiedDialsOnceForAFullConeElseOnceForEachDestination(t *testing.T) {
 	}
 }
 
+// proxiedAddrPorts is what a session socket does beyond net.PacketConn, for a relay.
+type proxiedAddrPorts interface {
+	ReadFromAddrPort([]byte) (int, netip.AddrPort, error)
+	WriteToAddrPort([]byte, netip.AddrPort) (int, error)
+	WaitRead() error
+}
+
+// waitingConeConn is a proxiedConeConn that tells when it has a datagram.
+type waitingConeConn struct{ *proxiedConeConn }
+
+func (conn waitingConeConn) WaitRead() error {
+	select {
+	case datagram := <-conn.replies:
+		conn.replies <- datagram
+		return nil
+	case <-conn.closed:
+		return net.ErrClosed
+	}
+}
+
+func TestProxiedRelaysAddrPortsAndWaitsForTheRepliesOfEverySession(t *testing.T) {
+	for _, scenario := range []struct {
+		name  string
+		dial  func(address string) (net.Conn, error)
+		dials int
+		wait  error
+	}{
+		{name: "full cone", dial: func(string) (net.Conn, error) { return waitingConeConn{proxiedNewConeConn()}, nil }, dials: 1},
+		{name: "full cone that cannot wait", dial: func(string) (net.Conn, error) { return proxiedNewConeConn(), nil }, dials: 1, wait: errors.ErrUnsupported},
+		{name: "a conn per destination", dial: func(string) (net.Conn, error) { return proxiedNewPlainConn(nil), nil }, dials: 2},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			dialer := &proxiedDialer{dial: scenario.dial}
+			session := proxiedSession(t, dialer, ProxiedOptions{})
+			conn := session.(proxiedAddrPorts)
+			waited := make(chan error, 1)
+			wait := func() { waited <- conn.WaitRead() }
+			go wait()
+			select {
+			case err := <-waited:
+				t.Fatalf("a wait returned %v before the first write", err)
+			case <-time.After(20 * time.Millisecond):
+			}
+			first, second := netip.MustParseAddrPort("192.0.2.1:53"), netip.MustParseAddrPort("192.0.2.2:53")
+			buf := make([]byte, 64)
+			for i, write := range []struct {
+				to, from netip.AddrPort
+			}{
+				{first, first},
+				{second, second},
+				// An IPv4-mapped address is the same destination.
+				{netip.AddrPortFrom(netip.AddrFrom16(first.Addr().As16()), 53), first},
+			} {
+				payload := strconv.Itoa(i)
+				if n, err := conn.WriteToAddrPort([]byte(payload), write.to); n != len(payload) || err != nil {
+					t.Fatalf("WriteToAddrPort(%v) = %d, %v", write.to, n, err)
+				}
+				if err := testReceive(t, waited, "the wait for the reply"); err != scenario.wait {
+					t.Fatalf("WaitRead = %v, want %v", err, scenario.wait)
+				}
+				// A second wait finds the reply still unread.
+				if err := conn.WaitRead(); err != scenario.wait {
+					t.Fatalf("a second WaitRead = %v, want %v", err, scenario.wait)
+				}
+				n, from, err := conn.ReadFromAddrPort(buf)
+				if err != nil || string(buf[:n]) != payload || from != write.from {
+					t.Fatalf("read %q from %v, %v, want %q from %v", buf[:n], from, err, payload, write.from)
+				}
+				go wait()
+			}
+			if got := len(dialer.recorded()); got != scenario.dials {
+				t.Fatalf("%d dials, want %d", got, scenario.dials)
+			}
+			session.Close()
+			if err := testReceive(t, waited, "the wait to end with the session"); err != scenario.wait && !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("WaitRead of a closed session = %v", err)
+			}
+		})
+	}
+}
+
+func TestProxiedReadsNoReplyFoundByAWaitOnceClosed(t *testing.T) {
+	// Several times, as a read that chose at random would pass now and then.
+	for range 20 {
+		conn := proxiedSession(t, &proxiedDialer{dial: func(string) (net.Conn, error) { return proxiedNewPlainConn(nil), nil }}, ProxiedOptions{})
+		proxiedWrite(t, conn, "x", proxiedAddrPort("192.0.2.1:53"))
+		wait := conn.(proxiedAddrPorts).WaitRead
+		if err := wait(); err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		if err := wait(); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("a wait after Close = %v, want net.ErrClosed", err)
+		}
+		if _, _, err := conn.ReadFrom(make([]byte, 8)); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("a read after Close = %v, want net.ErrClosed", err)
+		}
+	}
+}
+
 func TestProxiedReadWaitsForFirstWriteAndFailsWithTheFullConeConn(t *testing.T) {
 	cone := proxiedNewConeConn()
 	read := make(chan string, 1)

@@ -1,6 +1,7 @@
 package tcp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -590,6 +592,42 @@ func TestRelaysThroughItsPooledBufferNotTheConnsWriteTo(t *testing.T) {
 	case <-dialled.used:
 		t.Error("the relay copied with the dialled conn's WriteTo, want it to read into its own buffer")
 	default:
+	}
+}
+
+// readSizeConn is a conn no deadline interrupts the copy of, which records the size of the buffer it was last read into.
+type readSizeConn struct {
+	net.Conn
+	size atomic.Int64
+}
+
+func (c *readSizeConn) Read(b []byte) (int, error) {
+	c.size.Store(int64(len(b)))
+	return c.Conn.Read(b)
+}
+
+// A direction copies in bulk through a large buffer, and gives it back before it waits for more.
+func TestAnIdleDirectionHoldsOnlyASmallBuffer(t *testing.T) {
+	inner, target := loopbackPair(t)
+	dialled := &readSizeConn{Conn: inner}
+	env := testRelayEnv(t, dialled)
+	waitAccepted(t, env)
+	env.client.SetReadDeadline(time.Now().Add(testWait))
+	for _, size := range []int{1, smallBufferSize - 1, smallBufferSize, smallBufferSize + 1, bufferSize, 3*bufferSize + 100, 1} {
+		payload := bytes.Repeat([]byte{byte(size)}, size)
+		payload[size-1]++
+		if _, err := target.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, size)
+		if _, err := io.ReadFull(env.client, got); err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("the client did not receive the %d bytes sent: %v", size, err)
+		}
+	}
+	for deadline := time.Now().Add(testWait); dialled.size.Load() != smallBufferSize; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("an idle direction waits with a buffer of %d bytes, want %d", dialled.size.Load(), smallBufferSize)
+		}
 	}
 }
 
