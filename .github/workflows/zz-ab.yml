@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7
         with: {path: old, ref: d7ec2bdfa8daeb7defaafdff3303cfffcfb6b5d7}
       - uses: actions/checkout@v7
-        with: {path: bored, repository: wzshiming/bored, ref: 4dd3040}
+        with: {path: bored, repository: wzshiming/bored, ref: 4dd3040250191bc8ec729300c31a3845df23226b}
       - uses: actions/setup-go@v7
         with: {go-version-file: bored/go.mod, cache: false}
       - name: Never waits
