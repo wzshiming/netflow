@@ -3,7 +3,7 @@ module github.com/wzshiming/netflow/handler/quic
 go 1.27.3
 
 require (
-	github.com/quic-go/quic-go v0.66.0
+	github.com/quic-go/quic-go v0.67.0
 	github.com/wzshiming/netflow v0.0.0-20261215053814-59d7cfefd526
 	github.com/wzshiming/sni v0.0.10
 	github.com/wzshiming/sni/quicsni/quicgo v0.0.0-20261212181917-48c944976077
