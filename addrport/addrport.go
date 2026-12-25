@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"runtime"
 	"syscall"
 )
 
@@ -108,17 +109,34 @@ func TryWriteTo(pc net.PacketConn, b []byte, addr netip.AddrPort) (int, error) {
 	if socket == nil {
 		return 0, errors.ErrUnsupported
 	}
-	rc, err := socket.SyscallConn()
-	if err != nil {
-		return 0, err
-	}
-	switch room, err := hasRoom(rc); {
-	case err != nil:
-		return 0, err
-	case !room:
-		return 0, ErrWouldBlock
+	if !takesAny(socket) {
+		rc, err := socket.SyscallConn()
+		if err != nil {
+			return 0, err
+		}
+		switch room, err := hasRoom(rc); {
+		case err != nil:
+			return 0, err
+		case !room:
+			return 0, ErrWouldBlock
+		}
 	}
 	return WriteTo(pc, b, addr)
+}
+
+// takesAny reports whether a write to socket never waits for room, so that
+// there is no need to ask: macOS hands the datagram of a UDP socket to the
+// interface at once, and fails with ENOBUFS where that has no room.
+func takesAny(socket syscall.Conn) bool {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "ios" {
+		return false
+	}
+	c, ok := socket.(interface{ LocalAddr() net.Addr })
+	if !ok {
+		return false
+	}
+	_, ok = c.LocalAddr().(*net.UDPAddr)
+	return ok
 }
 
 // maxWrappers bounds how many conns that wrap each other socketOf looks through.

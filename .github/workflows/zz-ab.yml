@@ -1,0 +1,44 @@
+# Temporary: removed before the pull request is ready.
+name: AB
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  ab:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with: {path: new}
+      - uses: actions/checkout@v7
+        with: {path: old, ref: d7ec2bdfa8daeb7defaafdff3303cfffcfb6b5d7}
+      - uses: actions/checkout@v7
+        with: {path: bored, repository: wzshiming/bored, ref: 4dd3040}
+      - uses: actions/setup-go@v7
+        with: {go-version-file: bored/go.mod, cache: false}
+      - name: Never waits
+        run: cd new && go test -c -o ../a.test ./addrport && sudo -n ../a.test -test.v -test.run 'NeverWaits|TryWriteTo'
+      - name: Socket benchmark
+        run: cd old && cp ../new/addrport/try_test.go addrport/ && for i in 1 2 3; do for v in old new; do echo $v; (cd ../$v && go test ./addrport -run xxx -bench TryWriteTo -benchtime 1s | grep ns/op); done; done
+      - name: Build
+        run: |
+          cd bored
+          go test -c -tags e2e -o ../e2e.test ./e2e
+          for v in old new; do go mod edit -replace github.com/wzshiming/netflow=../$v; go build -trimpath -ldflags="-s -w" -o ../bored-$v ./cmd/bored; done
+      - name: Measure
+        run: |
+          end=$((SECONDS+1200)); r=0
+          while [ $r -lt 12 ] && [ $SECONDS -lt $end ]; do
+            r=$((r+1)); [ $((r%2)) = 1 ] && order="old new" || order="new old"
+            for v in $order; do
+              rm -f p.md
+              sudo -n env BORED=$PWD/bored-$v JUMPWAY_TUN_E2E=1 JUMPWAY_TPROXY_E2E=1 JUMPWAY_E2E_PERF=1 JUMPWAY_E2E_PERF_OUT=$PWD/p.md ./e2e.test -test.timeout 4m -test.run '^TestE2EPerfTransparent$/jumpway/tun/mixed/IPv4' > log 2>&1 || tail -20 log
+              grep "tun/mixed" p.md | sed "s/^/AB $v $r /" || true
+            done
+          done
