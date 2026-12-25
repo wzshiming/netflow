@@ -178,6 +178,16 @@ func (c *proxiedConn) WriteToAddrPort(p []byte, addr netip.AddrPort) (int, error
 	return c.sendTo(p, addrport.Unmap(addr).String())
 }
 
+// NetPacketConn returns the conn of a full cone session, nil while it is not decided and for one of a conn per destination, see [addrport.TryWriteTo].
+func (c *proxiedConn) NetPacketConn() net.PacketConn {
+	select {
+	case <-c.decided:
+		return c.cone
+	default:
+		return nil
+	}
+}
+
 // sendTo sends p to destination through the conn it has of its own.
 func (c *proxiedConn) sendTo(p []byte, destination string) (int, error) {
 	if err := c.targets.send(destination, p); err != nil {

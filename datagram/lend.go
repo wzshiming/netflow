@@ -15,7 +15,9 @@ import (
 //	WaitRead() error
 //
 // as a capture.Session has, for a socket of package net, and for a conn that
-// passes its reads on to either, telling so with a method RelayConn() net.Conn.
+// passes its reads on to either, telling so with a method RelayConn() net.Conn,
+// or NetPacketConn() net.PacketConn for one that reads its datagrams from the
+// conn that returns, in whatever form.
 //
 // The func returns once the read would not block, or fail: it may return an
 // error the read then returns, or none, and it returns [errors.ErrUnsupported]
@@ -25,6 +27,8 @@ func Waiter(c any) (wait func() error) {
 		switch conn := c.(type) {
 		case interface{ WaitRead() error }:
 			return conn.WaitRead
+		case interface{ NetPacketConn() net.PacketConn }:
+			c = conn.NetPacketConn()
 		case syscall.Conn:
 			rc, err := conn.SyscallConn()
 			if err != nil || !canWaitRaw {

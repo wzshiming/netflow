@@ -186,6 +186,9 @@ func (c *trackedPacketDialConn) WriteToAddrPort(b []byte, addr netip.AddrPort) (
 	return addrport.WriteTo(c.packet, b, addr)
 }
 
+// NetPacketConn returns the conn c wraps, see [addrport.TryWriteTo].
+func (c *trackedPacketDialConn) NetPacketConn() net.PacketConn { return c.packet }
+
 // trackedPacketConn is a tracked packet conn, which passes all but its Close on
 // to the conn it wraps. It waits for a datagram of that one too, so that a reader
 // holds no buffer until there is one, and gives its raw conn.
@@ -220,3 +223,6 @@ func (c *trackedPacketConn) ReadFromAddrPort(b []byte) (int, netip.AddrPort, err
 func (c *trackedPacketConn) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
 	return addrport.WriteTo(c.PacketConn, b, addr)
 }
+
+// NetPacketConn returns the conn c wraps, see [addrport.TryWriteTo].
+func (c *trackedPacketConn) NetPacketConn() net.PacketConn { return c.PacketConn }

@@ -2,6 +2,7 @@ package capture
 
 import (
 	"bytes"
+	"errors"
 	"iter"
 	"net"
 	"net/netip"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wzshiming/netflow/addrport"
 	"github.com/wzshiming/netflow/internal/deadline"
 	"github.com/wzshiming/netflow/internal/evict"
 	"github.com/wzshiming/netflow/internal/positive"
@@ -74,6 +76,11 @@ type Session struct {
 	// active is the tick of clock at the session's last datagram, either way.
 	active atomic.Uint64
 	clock  *atomic.Uint64
+
+	// forward relays the datagrams delivered while none is pending, if set, see Forward.
+	forward atomic.Pointer[addrport.ForwardFunc]
+	// pending counts the datagrams queued and those read, until the reader comes back for the next: read are the latter.
+	pending, read atomic.Int64
 }
 
 // NewSession returns a session of no [Sessions], holding queueLen datagrams,
@@ -98,9 +105,14 @@ func (s *Session) Touch() { s.active.Store(s.clock.Add(1)) }
 
 // Deliver queues d for the handler, dropping it if the queue is full, and
 // touches the session. The Payload of a datagram of [NewDatagram] must not be
-// used after.
+// used after. With Forward, it relays d itself where it can.
 func (s *Session) Deliver(d Datagram) {
 	s.Touch()
+	if s.forwarded(d) {
+		d.free()
+		return
+	}
+	s.pending.Add(1)
 	select {
 	case s.queue <- d:
 		select {
@@ -108,7 +120,40 @@ func (s *Session) Deliver(d Datagram) {
 		default:
 		}
 	default:
+		s.pending.Add(-1)
 		d.free()
+	}
+}
+
+// Forward has Deliver give each datagram to f, in place of queueing it, while
+// the reader of the session is done with those before it, see
+// [addrport.Forward].
+func (s *Session) Forward(f addrport.ForwardFunc) error {
+	s.forward.Store(&f)
+	return nil
+}
+
+// forwarded gives d to the func of Forward, if it may go before the reader, and reports whether that is done with it.
+func (s *Session) forwarded(d Datagram) bool {
+	f := s.forward.Load()
+	if f == nil || s.pending.Load() != 0 || s.Closed() {
+		return false
+	}
+	err := (*f)(d.Payload, d.Target)
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, errors.ErrUnsupported):
+		s.forward.CompareAndSwap(f, nil)
+		return false
+	}
+	return !errors.Is(err, addrport.ErrWouldBlock)
+}
+
+// done notes that the reader, which reads or waits again, is done with the datagrams it read.
+func (s *Session) done() {
+	if s.read.Load() != 0 {
+		s.pending.Add(-s.read.Swap(0))
 	}
 }
 
@@ -120,6 +165,7 @@ func (s *Session) Deliver(d Datagram) {
 // A conn that embeds a Session, as a [PacketConn] does, has it as well, and a
 // handler of package netflow that relays datagrams waits with it.
 func (s *Session) WaitRead() error {
+	s.done()
 	for {
 		select {
 		case <-s.closed:
@@ -143,6 +189,7 @@ func (s *Session) WaitRead() error {
 // deadline fails it, with [net.ErrClosed] or [os.ErrDeadlineExceeded], even
 // with datagrams queued.
 func (s *Session) Next() (Datagram, error) {
+	s.done()
 	select {
 	case <-s.closed:
 		return Datagram{}, net.ErrClosed
@@ -158,6 +205,7 @@ func (s *Session) Next() (Datagram, error) {
 	}
 	select {
 	case d := <-s.queue:
+		s.read.Add(1)
 		return d, nil
 	case <-s.closed:
 		return Datagram{}, net.ErrClosed

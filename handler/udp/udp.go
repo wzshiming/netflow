@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wzshiming/netflow"
@@ -148,7 +149,22 @@ func (h *Handler) serveCone(ctx context.Context, conn netflow.UDPConn, client ne
 		defer end()
 		relayPackets(remote, conn, touch)
 	})
-	relayPackets(conn, remote, touch)
+	// Where both can, the datagrams of the client go to remote as they are captured, with no other goroutine to wake, once the first was relayed: that opens or dials what remote writes to. The error is that they cannot.
+	var opened atomic.Bool
+	_ = addrport.Forward(conn, func(p []byte, target netip.AddrPort) error {
+		if !opened.Load() {
+			return addrport.ErrWouldBlock
+		}
+		_, err := addrport.TryWriteTo(remote, p, target)
+		if err == nil {
+			touch()
+		}
+		return err
+	})
+	relayPackets(conn, remote, func() {
+		opened.Store(true)
+		touch()
+	})
 	end()
 	replies.Wait()
 }
